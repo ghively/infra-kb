@@ -1,0 +1,8 @@
+hostname,ip_address,os,environment,location,status,owner_team,last_verified
+app-prod-01,10.20.0.11,Ubuntu 22.04,production,dc-east,active,infra-ops,2026-09-28
+app-prod-02,10.20.0.12,Ubuntu 22.04,production,dc-east,active,infra-ops,2026-09-28
+app-prod-03,10.20.0.13,Ubuntu 22.04,production,dc-west,active,infra-ops,2026-09-28
+db-prod-01,10.20.1.14,Ubuntu 18.04,production,dc-east,retired,infra-ops,2026-01-15
+db-prod-02,10.20.1.15,Ubuntu 20.04,production,dc-east,active,infra-ops,2026-04-18
+db-prod-03,10.20.1.16,Ubuntu 22.04,production,dc-west,active,infra-ops,2026-09-28
+cache-prod-01,10.20.2.21,Ubuntu 22.04,production,dc-east,active,infra-ops,2026-09-28

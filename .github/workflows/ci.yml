@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Tests (standard library only, nothing to install)
+        run: python -m unittest discover -s tests -t . -v
+      - name: One-command demo
+        run: python -m infra_kb demo
+      - name: Example question as JSON
+        run: python -m infra_kb ask "who owns pg-payments?" --json
+
+  ml:
+    name: ML mode (real models, CPU)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Cache downloaded models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-models-v2
+      - name: Install ML and MCP extras (CPU-only PyTorch)
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[ml,mcp]"
+      - name: Which features are ready
+        run: python -m infra_kb ml
+      - name: Tests, including the real models and the MCP server
+        env:
+          INFRA_KB_REAL_ML: "1"
+        run: python -m unittest discover -s tests -t . -v
+      - name: Demo in ML mode
+        run: python -m infra_kb --ml demo
+      - name: Check in ML mode
+        run: python -m infra_kb --ml check
+      - name: Meaning search
+        run: |
+          python -m infra_kb --ml search "bounce the payment service"
+          python -m infra_kb --ml search "users keep getting logged out after a release"
+      - name: Model versions used
+        run: |
+          python -c "from huggingface_hub import HfApi; a = HfApi(); [print(m, a.model_info(m).sha) for m in ('minishlab/blink-8M', 'cross-encoder/ms-marco-MiniLM-L6-v2', 'fastino/gliner2.5-small-v1', 'fastino/gliner2-privacy-filter-PII-multi', 'Horizon-Labs/prompt-injection-guard-small', 'vectara/hallucination_evaluation_model')]"

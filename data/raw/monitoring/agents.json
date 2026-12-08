@@ -1,0 +1,35 @@
+{
+  "collector": "demo-agent-inventory",
+  "agents": [
+    {
+      "hostname": "app-prod-01",
+      "os": "Ubuntu 22.04.4 LTS",
+      "last_seen": "2026-11-29"
+    },
+    {
+      "hostname": "app-prod-02",
+      "os": "Ubuntu 22.04.4 LTS",
+      "last_seen": "2026-11-29"
+    },
+    {
+      "hostname": "app-prod-03",
+      "os": "Ubuntu 22.04.4 LTS",
+      "last_seen": "2026-08-01"
+    },
+    {
+      "hostname": "db-prod-02",
+      "os": "Ubuntu 22.04.4 LTS",
+      "last_seen": "2026-11-29"
+    },
+    {
+      "hostname": "db-prod-03",
+      "os": "Ubuntu 22.04.4 LTS",
+      "last_seen": "2026-11-29"
+    },
+    {
+      "hostname": "cache-prod-01",
+      "os": "Ubuntu 24.04.1 LTS",
+      "last_seen": "2026-11-29"
+    }
+  ]
+}

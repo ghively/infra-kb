@@ -1,0 +1,6 @@
+host,job,last_success
+DB-PROD-02.kestrel.internal,pg-nightly,2026-11-29
+db-prod-03,pg-nightly,2026-11-20
+cahce-prod-01,redis-rdb,2026-11-29
+app-prod01,config-tar,2026-11-29
+db-prod-04,pg-nightly,2026-11-29

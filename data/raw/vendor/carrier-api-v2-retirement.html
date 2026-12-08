@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><title>Carrier API v2 retirement</title></head>
+<body>
+<h1>Northgate Carriers: tracking API v2 retirement</h1>
+<p>This notice is invented for the infra-kb demo. Northgate Carriers is made up, with no link to any real business of that name.</p>
+<h2>What is changing</h2>
+<p>The v2 tracking endpoint shuts down on 2027-01-15. Requests to it after that date return
+HTTP 410. Clients such as shipment-tracker must move to the v3 endpoint, which needs an OAuth
+client instead of a static key.</p>
+<h2>What to do</h2>
+<p>Register a v3 client in the carrier portal, update the sync job, and run one test sync
+against the v3 sandbox before switching production.</p>
+</body></html>

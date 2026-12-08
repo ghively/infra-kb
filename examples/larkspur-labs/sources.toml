@@ -1,0 +1,98 @@
+# A second, smaller example: "Larkspur Labs", an invented research lab with no link
+# to any real business of that name.
+# Nothing here is real. It shows infra-kb reading files that were NOT written for it:
+# other column names, US-style dates, a generic table, and notes without front matter.
+#
+#   python -m infra_kb --data examples/larkspur-labs check
+#   python -m infra_kb --data examples/larkspur-labs ask "what firmware is lab-sw-02 on?"
+
+as_of = 2026-11-30
+single_valued = ["firmware", "rack", "last_patched"]
+
+# The server list uses its own headers and MM/DD/YYYY dates. The cmdb_csv collector
+# reads it once the columns are mapped.
+[[source]]
+id = "servers"
+path = "raw/servers.csv"
+collector = "cmdb_csv"
+collected_at = 2026-11-20
+max_age_days = 60
+description = "Server spreadsheet"
+
+[source.options]
+date_format = "%m/%d/%Y"
+
+[source.options.columns]
+hostname = "Server Name"
+ip_address = "IP"
+os = "OS Version"
+environment = "Env"
+location = "Site"
+status = "State"
+owner_team = "Owner Group"
+last_verified = "Last Checked"
+
+[[source]]
+id = "network"
+path = "raw/network.csv"
+collector = "table_csv"
+collected_at = 2026-11-25
+max_age_days = 90
+description = "Network device list"
+
+[source.options]
+subject = "device"
+kind = "switch"
+date_column = "confirmed"
+edges = { managed_by = "owned_by" }
+
+[[source]]
+id = "switch-audit"
+path = "raw/switch_audit.csv"
+collector = "table_csv"
+collected_at = 2026-11-29
+max_age_days = 30
+description = "Switch firmware audit"
+
+[source.options]
+subject = "switch"
+kind = "switch"
+fields = { "firmware version" = "firmware" }
+
+# The patch report writes host names its own way. match_subjects ties each row to a
+# known server instead of defining a new one, and reports any name it cannot match.
+[[source]]
+id = "patching"
+path = "raw/patching.csv"
+collector = "table_csv"
+collected_at = 2026-11-28
+max_age_days = 45
+description = "Patch report"
+
+[source.options]
+subject = "Host"
+match_subjects = true
+date_format = "%m/%d/%Y"
+fields = { "Last Patched" = "last_patched" }
+
+[[source]]
+id = "groups"
+path = "raw/groups.csv"
+collector = "teams_csv"
+collected_at = 2026-10-01
+max_age_days = 180
+description = "Group directory"
+
+[source.options.columns]
+team = "Group"
+display_name = "Name"
+chat_channel = "Chat"
+pager_rotation = "On Call"
+
+[[source]]
+id = "notes"
+path = "raw/notes"
+collector = "runbooks_md"
+collected_at = 2026-11-30
+max_age_days = 365
+description = "Lab notes"

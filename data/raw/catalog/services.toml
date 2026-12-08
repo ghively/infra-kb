@@ -1,0 +1,49 @@
+# Service catalog for the invented company "Kestrel Freight".
+
+[[service]]
+name = "payments-api"
+aliases = ["payments api", "payment service"]
+tier = "1"
+owner_team = "payments"
+depends_on = ["pg-payments", "redis-sessions", "fraud-scorer"]
+runs_on = ["app-prod-01", "app-prod-02"]
+
+[[service]]
+name = "fraud-scorer"
+aliases = ["fraud scorer", "fraud service"]
+tier = "2"
+owner_team = "risk"
+depends_on = ["redis-sessions"]
+runs_on = ["app-prod-03"]
+
+[[service]]
+name = "shipment-tracker"
+aliases = ["shipment tracker", "tracking service"]
+tier = "2"
+owner_team = "logistics-apps"
+depends_on = ["pg-shipments"]
+runs_on = ["app-prod-03"]
+
+[[datastore]]
+name = "pg-payments"
+aliases = ["payments database", "payments db"]
+type = "database"
+engine = "PostgreSQL 15"
+owner_team = "data-platform"
+runs_on = ["db-prod-02", "db-prod-03"]
+
+[[datastore]]
+name = "pg-shipments"
+aliases = ["shipments database", "shipments db"]
+type = "database"
+engine = "PostgreSQL 15"
+owner_team = "data-platform"
+runs_on = ["db-prod-03"]
+
+[[datastore]]
+name = "redis-sessions"
+aliases = ["session cache"]
+type = "cache"
+engine = "Redis 7"
+owner_team = "platform"
+runs_on = ["cache-prod-01"]

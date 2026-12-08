@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "infra-kb"
+version = "0.1.0"
+description = "Collect infrastructure facts into a searchable, source-traced knowledge graph that flags stale and conflicting data."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = []  # standard library only, on purpose
+
+[project.optional-dependencies]
+# Optional ML mode (python -m infra_kb --ml ...). Everything runs on CPU.
+# On Linux, install CPU-only PyTorch first to skip the large GPU build:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+ml = [
+    "rapidfuzz>=3.9",            # name matching
+    "model2vec>=0.6",            # meaning search (blink-8M)
+    "gliner2[local]>=2.0",       # runbook reading (GLiNER2.5 small), personal-data scrub
+    "transformers>=4.48,<6",     # reranker, injection guard (ModernBERT), answer check (HHEM)
+    "torch>=2.1",
+    "markitdown[pdf,docx,pptx]>=0.1",  # document import
+]
+# Document import alone (python -m infra_kb import, or --ml docs)
+docs = ["markitdown[pdf,docx,pptx]>=0.1"]
+# MCP server for AI agents (python -m infra_kb mcp)
+mcp = ["mcp>=2,<3"]
+
+[project.scripts]
+infra-kb = "infra_kb.cli:main"
+
+[tool.setuptools]
+packages = ["infra_kb", "infra_kb.ml"]

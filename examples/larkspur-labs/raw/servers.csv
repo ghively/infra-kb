@@ -1,0 +1,6 @@
+Server Name,IP,OS Version,Env,Site,State,Owner Group,Last Checked
+lab-web-01,10.40.1.11,Debian 12,production,bldg-a,active,lab-it,11/18/2026
+lab-db-01,10.40.1.21,Rocky Linux 9.4,production,bldg-a,active,lab-it,11/18/2026
+lab-seq-01,10.40.2.31,Ubuntu 22.04,research,bldg-b,active,sequencing,11/02/2026
+lab-seq-02,10.40.2.32,Ubuntu 22.04,research,bldg-b,retired,sequencing,08/14/2026
+lab-nas-01,10.40.2.50,TrueNAS 24.10,research,bldg-b,active,sequencing,11/18/2026

@@ -1,0 +1,5 @@
+Host,Last Patched,Patch Group
+lab-web-01.larkspur.internal,11/24/2026,weekly
+LAB-DB-01,11/24/2026,weekly
+lab-seq-1,09/30/2026,monthly
+lab-nas-01,11/27/2026,monthly

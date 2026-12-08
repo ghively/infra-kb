@@ -1,0 +1,11 @@
+; Invented sample zone for the infra-kb demo. Not a real network.
+$ORIGIN kestrel.internal.
+$TTL 3600
+@             IN SOA ns1.kestrel.internal. hostmaster.kestrel.internal. ( 2026112801 3600 900 604800 300 )
+@             IN NS  ns1.kestrel.internal.
+app-prod-01   IN A   10.20.0.11
+app-prod-02   IN A   10.20.0.12
+app-prod-03   IN A   10.20.0.13
+db-prod-02    IN A   10.20.1.51
+db-prod-03    IN A   10.20.1.16
+cache-prod-01 IN A   10.20.2.21

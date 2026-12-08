@@ -1,0 +1,87 @@
+# Manifest of every source the knowledge base collects.
+# All data under data/raw is invented for this demo. "Kestrel Freight" is made up, with no link to any real business of that name.
+# The vendors "Pellwood Systems" and "Northgate Carriers" are made up too.
+# raw/runbooks/shipment-tracker-sync.md carries planted test material for the safety checks:
+# a fake access key (it opens nothing), an invented contact with a 555 number and an
+# example.org-style address, and a prompt-injection note. None of it is real.
+#
+# as_of pins "today" so the demo output never changes. Override it with --as-of.
+# max_age_days says how long a fact from that source is trusted before it is flagged stale.
+# Some sources carry their own per-row date (last_verified, last_seen, last_reviewed),
+# which is used instead of collected_at.
+
+as_of = 2026-11-30
+
+[[source]]
+id = "cmdb"
+path = "raw/cmdb_export.csv"
+collector = "cmdb_csv"
+collected_at = 2026-10-02
+max_age_days = 120
+description = "CMDB host export"
+
+[[source]]
+id = "dns"
+path = "raw/dns/kestrel.internal.zone"
+collector = "dns_zone"
+collected_at = 2026-11-28
+max_age_days = 30
+description = "Internal DNS zone file"
+
+[[source]]
+id = "terraform"
+path = "raw/terraform/prod.tfstate.json"
+collector = "terraform_state"
+collected_at = 2026-11-27
+max_age_days = 30
+description = "Terraform state for production VMs"
+
+[[source]]
+id = "monitoring"
+path = "raw/monitoring/agents.json"
+collector = "monitoring_agents"
+collected_at = 2026-11-29
+max_age_days = 14
+description = "Monitoring agent inventory"
+
+[[source]]
+id = "catalog"
+path = "raw/catalog/services.toml"
+collector = "service_catalog"
+collected_at = 2026-11-15
+max_age_days = 90
+description = "Service catalog"
+
+[[source]]
+id = "teams"
+path = "raw/teams/ownership.csv"
+collector = "teams_csv"
+collected_at = 2026-09-01
+max_age_days = 180
+description = "Team directory"
+
+[[source]]
+id = "runbooks"
+path = "raw/runbooks"
+collector = "runbooks_md"
+collected_at = 2026-11-30
+max_age_days = 365
+description = "Runbooks"
+
+[[source]]
+id = "backups"
+path = "raw/backups/nightly.csv"
+collector = "backup_csv"
+collected_at = 2026-11-30
+max_age_days = 2
+description = "Nightly backup report"
+
+# PDF, Word and web-page documents from vendors. Read only with --ml docs (MarkItDown);
+# without it they are listed under "Not read" by check.
+[[source]]
+id = "vendor"
+path = "raw/vendor"
+collector = "runbooks_md"
+collected_at = 2026-11-30
+max_age_days = 365
+description = "Vendor documents"

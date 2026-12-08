@@ -1,0 +1,7 @@
+team,display_name,chat_channel,pager_rotation
+payments,Payments Engineering,#payments-eng,payments-primary
+data-platform,Data Platform,#data-platform,dp-primary
+platform,Platform Engineering,#platform,platform-primary
+risk,Risk Systems,#risk-systems,risk-primary
+logistics-apps,Logistics Applications,#logistics-apps,logi-primary
+infra-ops,Infrastructure Operations,#infra-ops,infra-primary

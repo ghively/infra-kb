@@ -1,0 +1,4 @@
+device,model,firmware,rack,managed_by,confirmed
+lab-sw-01,edge-48p,7.2.1,A1,lab-it,2026-11-25
+lab-sw-02,edge-24p,7.1.4,B3,lab-it,2026-11-25
+lab-fw-01,gate-200,3.0.9,A1,lab-it,2026-06-10

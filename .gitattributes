@@ -1,0 +1,2 @@
+# Keep line endings identical on every OS so file hashes and line numbers match.
+* text=auto eol=lf
