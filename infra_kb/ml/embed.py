@@ -2,7 +2,8 @@
 
 The vectors are stored in the same SQLite file as everything else. Search ranks every
 row by keyword (FTS5 bm25) and by meaning (cosine similarity), then blends the two
-rankings with reciprocal rank fusion, the same approach mlwiki's lookup server uses.
+rankings with reciprocal rank fusion, a common way to combine a keyword ranking with a
+vector ranking.
 Pure Python math, so it needs nothing beyond the model itself.
 """
 

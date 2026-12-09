@@ -323,7 +323,7 @@ def read_source(file: Path, rel: str, out: Collected, ml=None, document: bool = 
         text = ml.model("docs").convert(file)
     else:
         text = file.read_text(encoding="utf-8")
-    text, found = secrets.scan(text)
+    text, found = secrets.scan(text, tabular=file.suffix.lower() in (".csv", ".tsv"))
     for f in found:
         out.findings.append(Finding("secret", f.rule, rel, f.line, None, f"starts {f.preview}" if f.preview else ""))
     if document and ml is not None and ml.has("pii"):

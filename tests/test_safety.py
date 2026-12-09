@@ -210,6 +210,111 @@ class MaskingTests(unittest.TestCase):
             kb.close()
 
 
+class TableAndNameTests(unittest.TestCase):
+    """Names that hide a secret: tabular headers, Markdown tables, odd spellings. Every value is
+    made at run time, and a failure never prints it."""
+
+    def gone(self, text: str, value: str, tabular: bool = False) -> list[str]:
+        masked, found = scan(text, tabular=tabular)
+        self.assertFalse(value in masked, "secret survived masking")
+        return [f.rule for f in found]
+
+    def test_csv_column_named_like_a_secret(self):
+        value = dummy(24, seed=40)
+        rules = self.gone(f"hostname,owner,db_password\nweb-01,ops,{value}\n", value, tabular=True)
+        self.assertEqual(rules, ["secret-column"])
+        masked, _ = scan(f"hostname,db_password,owner\nweb-01,{value},ops\n", tabular=True)
+        self.assertEqual(masked, "hostname,db_password,owner\nweb-01,[secret removed: secret-column],ops\n")
+
+    def test_csv_variants(self):
+        value = dummy(24, seed=41)
+        for text in (f'host,"Admin Password",n\nweb,"{value}",x\n', f"host;pw;n\nweb;{value};1\n",
+                     f"host\tpasscode\nweb\t{value}\n", f"host,API Key\r\nweb,{value}\r\n",
+                     f"name,value\nsecret,{value}\n", f"host,Pass{chr(0x200b)}word\nweb,{value}\n"):
+            self.gone(text, value, tabular=True)
+
+    def test_csv_keeps_quoting_and_line_numbers(self):
+        value = dummy(24, seed=42)
+        text = f'host,password,note\nweb,"{value[:10]}\n{value[10:]}",a\ndb,fine,b\n'
+        masked, found = scan(text, tabular=True)
+        self.assertFalse(value[:10] in masked)
+        self.assertEqual(masked.count("\n"), text.count("\n"))
+        self.assertEqual(masked.splitlines()[-1], "db,[secret removed: secret-column],b")
+        self.assertEqual([f.line for f in found], [2, 4])
+
+    def test_csv_settings_and_empty_cells_are_left_alone(self):
+        text = "host,password_policy,token_max_age,password\nweb,rotate yearly,3600,\ndb,x,y,n/a\n"
+        self.assertEqual(scan(text, tabular=True), (text, []))
+
+    def test_csv_value_reaches_neither_ask_output(self):
+        value = dummy(24, seed=43)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            data = Path(tmp) / "data"
+            shutil.copytree(store.DEFAULT_DATA, data)
+            (data / "raw" / "creds.csv").write_text(f"host,db_password,owner\nweb-77,{value},ops\n", encoding="utf-8")
+            with open(data / "sources.toml", "a", encoding="utf-8") as f:
+                f.write('\n[[source]]\nid = "creds"\npath = "raw/creds.csv"\ncollector = "table_csv"\n'
+                        'collected_at = 2026-11-01\nmax_age_days = 365\n[source.options]\nsubject = "host"\n'
+                        'kind = "host"\n')
+            for extra in ([], ["--json"]):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    main(["--data", str(data), "--db", str(Path(tmp) / "kb.sqlite"), "--rebuild",
+                          "ask", "tell me about web-77", *extra])
+                self.assertIn("web-77", out.getvalue())
+                self.assertFalse(value in out.getvalue(), "secret reached the answer")
+
+    def test_markdown_tables(self):
+        value = dummy(24, seed=44)
+        masked, found = scan(f"| Name | Value |\n|---|---|\n| password | {value} |\n", tabular=False)
+        self.assertEqual(masked.splitlines()[2], "| password | [secret removed: secret-row] |")
+        self.assertEqual([(f.rule, f.line) for f in found], [("secret-row", 3)])
+        for text in (f"| password | {value} |", f"| **API key** | `{value}` |", f"> | DB pass word: | {value} |",
+                     f"| host | DB Password |\n| --- | --- |\n| web | {value} |",
+                     f"| host | note | pw |\n|:--|:-:|--:|\n| web | a \\| b | {value} |"):
+            self.gone(text, value)
+
+    def test_markdown_table_headers_and_settings_are_left_alone(self):
+        text = "| Name | Value |\n|---|---|\n| password policy | rotate yearly |\n| owner | ops |\n| password | n/a |"
+        self.assertEqual(scan(text), (text, []))
+
+    def test_more_names(self):
+        value = dummy(24, seed=45)
+        for name in ("pw", "pass", "passcode", "credentials", "api key", "API Key", "db_pass", "DB_PWD", "dbPass",
+                     "userPw", "pass word", "api  key", "access key", "my secret"):
+            self.gone(f"{name} = {value}", value)
+            self.gone(f'{{"{name}": "{value}"}}', value)
+
+    def test_odd_characters_in_names(self):
+        value = dummy(24, seed=46)
+        zw, nbsp = chr(0x200b), chr(0xa0)
+        for text in (f"pass{zw}word = {value}", f"{zw}password: {value}", f"api{chr(0x2060)}_key={value}",
+                     f"password{nbsp}={nbsp}{value}", f"password{chr(0x3000)}: {value}",
+                     f"{chr(0xff50)}{chr(0xff41)}ssword = {value}", f"{chr(0xfeff)}password = {value}"):
+            self.gone(text, value)
+
+    def test_flag_and_value(self):
+        value = dummy(24, seed=47)
+        for text in (f"mysql --password {value} -h db", f"deploy --api-key '{value}'", f"cli -token {value}"):
+            self.gone(text, value)
+        self.gone("cu" + "rl -" + f"u admin:{value} https://svc.internal", value)
+        self.gone(f"passw0rd = {value}", value)
+        text = f"run --name {value} --verbose"
+        self.assertEqual(scan(text), (text, []))
+
+    def test_similar_words_are_left_alone(self):
+        text = "\n".join(["passenger_count = 12345678", "bypass = Abcdef123456", "compass: Qwerty987654",
+                          "notes_passage = Qwerty987654"])
+        self.assertEqual(scan(text), (text, []))
+
+    def test_tables_are_scanned_quickly(self):
+        started = time.perf_counter()
+        for text in ('"' * 100000, "|" * 100000, "|password|x" * 20000, '"password,' * 30000,
+                     "password,a\n" + "x," + '"' * 50000, "--a " * 30000):
+            scan(text, tabular=True)
+        self.assertLess(time.perf_counter() - started, 5)
+
+
 class StandardModeSafetyTests(unittest.TestCase):
     def setUp(self):
         self.kb = standard_kb()

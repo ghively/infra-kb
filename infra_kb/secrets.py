@@ -17,12 +17,25 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 
-SECRET_WORDS = r"password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key"
+# A space may stand in for the usual separator ("api key", "pass word"). The short names pw and
+# pass count only as a whole word, so that passenger and bypass are left alone.
+SECRET_WORDS = (r"pass[ \t_-]{0,3}w[o0]rd|passwd|pwd|pass[ \t_-]{0,3}phrase|passcode|secret|token|credential|"
+                r"api[ \t_-]{0,3}key|access[ \t_-]{0,3}key|(?<![a-z])(?:pw|pass)(?![a-z])|(?-i:(?<=[a-z])(?:Pw|Pass)(?![a-z]))")
 # A value with spaces or commas is taken whole only when the name ends in one of those words,
 # so that password_policy = "Rotate every 90 days" is left alone.
-ENDS_IN_SECRET_WORD = re.compile(rf"(?i)(?:{SECRET_WORDS})[_\d]*$")
+ENDS_IN_SECRET_WORD = re.compile(rf"(?i)(?:{SECRET_WORDS})s?[_\d]*$")
+CONTAINS_SECRET_WORD = re.compile(rf"(?i)(?:{SECRET_WORDS})")
+# A column or row named "password_policy" or "token_age" holds a setting, not a secret.
+SETTING_SUFFIX = re.compile(r"(?i)(?:^|[^a-z])(?:policy|policies|age|count|length|ttl|expiry|expires?|expired|rotated|"
+                            r"rotation|last|date|days|status|updated|changed|required|enabled|min|max|"
+                            r"manager|vault|url|type|field|file|path)$")
+NOT_A_VALUE = re.compile(r"(?i)^(?:|-+|n/?a|none|null|nil|tbd|yes|no|true|false|\*+|x+|\?)$")
+ZERO_WIDTH = re.compile("[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180e\u200b-\u200f"
+                        "\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0]")
+ODD_SPACE = re.compile("[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
 # (rule id, pattern). Group "secret" is the part to mask; without it the whole match is masked.
 RULES: list[tuple[str, re.Pattern]] = [
     ("aws-access-key-id", re.compile(r"\b(?P<secret>(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16})\b")),
@@ -47,13 +60,21 @@ RULES: list[tuple[str, re.Pattern]] = [
         r"(?P<secret>[^\s\"'`,;<>\\$\[{]{8,})")),
     # A value assigned to a word like password or token: the value must look random enough.
     ("generic-password", re.compile(
-        rf"(?i)(?<![\w.-])(?=[\w.-]*?(?:{SECRET_WORDS}))(?P<name>[\w.-]+)"
+        rf"(?i)(?<![\w.-])(?=[\w.-]*?(?:{SECRET_WORDS}))(?P<name>[\w.-]+(?:[ \t]+[\w.-]+){{0,2}})"
         r"(?:\\*[\"'])?[*`]*\s*(?::=|=>|[:=])[*`]*\s*"
         r"(?:\\+[\"'](?P<escaped>[^\"'\\\n]{8,})"
         r"|(?P<q>[\"'`])(?P<quoted>(?:\\.|(?!(?P=q))[^\\\n])*)(?P=q)"
         r"|[\"'`]?(?P<bare>[^\s\"'`,;]{8,}))")),
+    # A command-line flag and its value after a space: --password Xk3...
+    ("generic-password", re.compile(
+        r"(?<![\w-])--?(?P<flag>[\w-]+)[ \t]+[\"']?"
+        r"(?P<secret>[^\s\"'`,;<>$-][^\s\"'`,;]{7,})")),
+    # curl -u user:password
+    ("generic-password", re.compile(
+        r"(?<!\S)-u[ \t]+[\"']?[\w.@-]+:(?P<secret>[^\s\"'`,;<>$]{8,})")),
 ]
 GENERIC_MIN_ENTROPY = 3.0
+ENTROPY_CHECKED = ("generic-password",)
 # Passwords and opaque tokens have no public prefix, so no part of them is shown.
 NO_PREVIEW = ("url-password", "bearer-token", "authorization-header", "generic-password")
 # Private keys span lines, so they are handled apart from the one-line rules above.
@@ -83,16 +104,34 @@ def marker(rule: str) -> str:
     return f"[secret removed: {rule}]"
 
 
-def scan(text: str) -> tuple[str, list[SecretFinding]]:
-    """Return the text with every secret masked, and where each one was."""
-    lines, findings = mask_private_keys(text.split("\n"))
+def normalize(text: str) -> str:
+    """Fold look-alikes before matching: full-width letters, zero-width characters inside a name
+    and unusual spaces would otherwise slip past every pattern. This also strips a leading BOM."""
+    text = unicodedata.normalize("NFKC", text)
+    return ODD_SPACE.sub(" ", ZERO_WIDTH.sub("", text))
+
+
+def scan(text: str, tabular: bool = False) -> tuple[str, list[SecretFinding]]:
+    """Return the text with every secret masked, and where each one was. tabular=True reads
+    the text as a CSV or TSV export, so a column named like a password is masked whole."""
+    text = normalize(text)
+    findings: list[SecretFinding] = []
+    if tabular:
+        text = mask_delimited(text, findings)
+    lines, key_findings = mask_private_keys(text.split("\n"))
+    findings += key_findings
+    mask_markdown_tables(lines, findings)
     out = []
     for line_no, line in enumerate(lines, start=1):
         for rule, pattern in RULES:
             def mask(m: re.Match, rule=rule) -> str:
                 group, secret = secret_of(m)
-                if ALLOW.search(secret) or (rule == "generic-password"
-                                            and (len(secret) < 8 or entropy(secret) < GENERIC_MIN_ENTROPY)):
+                groups = m.groupdict()
+                if "secret removed" in m.group(0) or ALLOW.search(secret):
+                    return m.group(0)
+                if rule in ENTROPY_CHECKED and (len(secret) < 8 or entropy(secret) < GENERIC_MIN_ENTROPY):
+                    return m.group(0)
+                if groups.get("flag") is not None and not CONTAINS_SECRET_WORD.search(groups["flag"]):
                     return m.group(0)
                 findings.append(SecretFinding(rule, line_no, "" if rule in NO_PREVIEW else secret[:4]))
                 start = m.start(group)
@@ -101,6 +140,120 @@ def scan(text: str) -> tuple[str, list[SecretFinding]]:
             line = pattern.sub(mask, line)
         out.append(line)
     return "\n".join(out), sorted(findings, key=lambda f: f.line)
+
+
+# --- tables: a secret named by a header or by the cell before it ---------------------------
+
+
+def is_secret_name(name: str) -> bool:
+    """Whether a column header or a table cell names a secret ("db_password", "**API key**:")."""
+    name = name.strip(" \t\r*`~:")
+    if name.endswith(")"):
+        name = name.rpartition("(")[0].strip()
+    return (0 < len(name) <= 40 and len(name.split()) <= 4 and bool(CONTAINS_SECRET_WORD.search(name))
+            and not SETTING_SUFFIX.search(name))
+
+
+def worth_masking(value: str) -> bool:
+    value = value.strip(" \t\r*`")
+    return not (NOT_A_VALUE.match(value) or ALLOW.search(value) or "secret removed" in value)
+
+
+def cells_to_mask(names: list[str], secret_columns: set[int], header: bool) -> dict[int, str]:
+    """Which cells of one row to mask, and why: a secret column, or the cell after a secret name."""
+    if header:
+        return {}
+    found = {i: "secret-column" for i in secret_columns if i < len(names)}
+    for i, name in enumerate(names[:-1]):
+        if i not in found and is_secret_name(name):
+            found.setdefault(i + 1, "secret-row")
+    return {i: rule for i, rule in found.items() if worth_masking(names[i])}
+
+
+def mask_markdown_tables(lines: list[str], findings: list[SecretFinding]) -> None:
+    """Mask password columns, and "| password | value |" rows, in Markdown tables (in place)."""
+    secret_columns: set[int] = set()
+    for n, line in enumerate(lines):
+        body = line.lstrip("> \t")
+        if not body.startswith("|"):
+            secret_columns = set()
+            continue
+        prefix = line[: len(line) - len(body)]
+        cells = re.split(r"(?<!\\)\|", body)[1:]
+        if all(re.fullmatch(r"\s*:?-+:?\s*", c) for c in cells if c.strip()) and any(c.strip() for c in cells):
+            continue
+        following = lines[n + 1].lstrip("> \t").split("|") if n + 1 < len(lines) else []
+        header = len(following) > 1 and all(re.fullmatch(r"\s*:?-+:?\s*", c) for c in following if c.strip()) \
+            and any(c.strip() for c in following)
+        if header:
+            secret_columns = {i for i, c in enumerate(cells) if is_secret_name(c)}
+            continue
+        todo = cells_to_mask(cells, secret_columns, header=False)
+        if not todo:
+            continue
+        for i, rule in todo.items():
+            lead = cells[i][: len(cells[i]) - len(cells[i].lstrip())]
+            trail = cells[i][len(cells[i].rstrip()):]
+            cells[i] = lead + marker(rule) + trail
+            findings.append(SecretFinding(rule, n + 1, ""))
+        lines[n] = prefix + "|" + "|".join(cells)
+
+
+def mask_delimited(text: str, findings: list[SecretFinding]) -> str:
+    """Mask the columns of a CSV/TSV export whose header names a secret, and the cell after a
+    "password" cell in a name,value layout. Quoting and the number of lines are kept."""
+    if not CONTAINS_SECRET_WORD.search(text):
+        return text
+    head = next((ln for ln in text.split("\n", 50) if ln.strip()), "")
+    delim = max(",;\t", key=head.count)
+    records, fields, start, quoted, i, n = [], [], 0, False, 0, len(text)
+    while i < n:  # one pass, no regular expression, so no input can make it slow
+        c = text[i]
+        if quoted:
+            if c == '"':
+                if text.startswith('""', i):
+                    i += 1
+                else:
+                    quoted = False
+        elif c == '"' and not text[start:i].strip():
+            quoted = True
+        elif c == delim or c == "\n":
+            fields.append((start, i))
+            start = i + 1
+            if c == "\n":
+                records.append(fields)
+                fields = []
+        i += 1
+    fields.append((start, n))
+    records.append(fields)
+
+    def decode(a: int, b: int) -> str:
+        raw = text[a:b].strip()
+        return raw[1:-1].replace('""', '"') if len(raw) >= 2 and raw[0] == raw[-1] == '"' else raw
+
+    edits, secret_columns, seen_header = [], set(), False
+    for fields in records:
+        names = [decode(a, b) for a, b in fields]
+        if not any(names):
+            continue
+        header = not seen_header
+        if header:
+            secret_columns, seen_header = {i for i, c in enumerate(names) if is_secret_name(c)}, True
+        for i, rule in cells_to_mask(names, secret_columns, header).items():
+            a, b = fields[i]
+            raw = text[a:b]
+            edits.append((a + len(raw) - len(raw.lstrip()), b - (len(raw) - len(raw.rstrip())), rule))
+    out, last, line = [], 0, 1
+    for a, b, rule in edits:
+        newlines = text.count("\n", a, b)
+        line += text.count("\n", last, a)
+        out.append(text[last:a])
+        out.append(marker(rule) if not newlines else f'"{marker(rule)}{chr(10) * newlines}"')
+        findings.append(SecretFinding(rule, line, ""))
+        line += newlines
+        last = b
+    out.append(text[last:])
+    return "".join(out)
 
 
 def secret_of(m: re.Match) -> tuple[str, str]:
