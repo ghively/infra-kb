@@ -49,5 +49,43 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(cmdb[0].observed_at.isoformat(), "2026-04-18")
 
 
+class DnsTtlTests(unittest.TestCase):
+    """The zone collector reads A records whose TTL is plain seconds or in BIND units."""
+
+    def collect(self, text):
+        from infra_kb import collectors
+
+        found = []
+
+        class Sink:
+            def entity(self, name, kind, aliases=()):
+                pass
+
+            def fact(self, name, predicate, value, line_no, *rest):
+                found.append((name, predicate, value, line_no))
+
+        collectors.dns_zone(Sink(), text)
+        return found
+
+    def test_plain_seconds_and_no_ttl_still_work(self):
+        found = self.collect("web-01 300 IN A 10.1.1.1\nweb-02 IN A 10.1.1.2\n")
+        self.assertEqual(found, [("web-01", "ip_address", "10.1.1.1", 1), ("web-02", "ip_address", "10.1.1.2", 2)])
+
+    def test_bind_ttl_units(self):
+        for ttl in ("1H", "2D", "1W", "30M", "45S", "1h", "2d"):
+            with self.subTest(ttl=ttl):
+                self.assertEqual(self.collect(f"ns0 {ttl} IN A 10.1.1.9"), [("ns0", "ip_address", "10.1.1.9", 1)])
+
+    def test_combined_ttl_forms(self):
+        for ttl in ("1H30M", "1W2D", "1D12H30M", "1h30m"):
+            with self.subTest(ttl=ttl):
+                self.assertEqual(self.collect(f"ns0 {ttl} IN A 10.1.1.9"), [("ns0", "ip_address", "10.1.1.9", 1)])
+
+    def test_bad_ttl_is_not_a_record(self):
+        for ttl in ("1X", "H", "1H30", "soon"):
+            with self.subTest(ttl=ttl):
+                self.assertEqual(self.collect(f"ns0 {ttl} IN A 10.1.1.9"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -163,7 +163,9 @@ def table_csv(sink: Sink, text: str) -> None:
                     sink.edge(name, predicate, target, line_no, seen)
 
 
-A_RECORD = re.compile(r"^(?P<name>[A-Za-z0-9-]+)\s+(?:\d+\s+)?IN\s+A\s+(?P<ip>\d+\.\d+\.\d+\.\d+)\s*$")
+# A TTL is plain seconds (300) or BIND units: 1H, 2D, 1W, 30M, 45S, and combined forms like 1H30M.
+DNS_TTL = r"(?:\d+|(?:\d+[SMHDWsmhdw])+)"
+A_RECORD = re.compile(rf"^(?P<name>[A-Za-z0-9-]+)\s+(?:{DNS_TTL}\s+)?IN\s+A\s+(?P<ip>\d+\.\d+\.\d+\.\d+)\s*$")
 
 
 def dns_zone(sink: Sink, text: str) -> None:
