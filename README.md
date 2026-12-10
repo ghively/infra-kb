@@ -140,8 +140,6 @@ python3 -m infra_kb --data mykb ask "who owns example-web-01?"
 | `dns_zone`, `terraform_state`, `monitoring_agents`, `service_catalog` | A BIND zone file, Terraform state, a monitoring agent list, a TOML service catalog. |
 | `runbooks_md` | A folder of Markdown files. Front matter is optional. With `--ml docs` it also reads PDF, Word, PowerPoint and HTML files in the folder. |
 
-`dns_zone` reads A records whose name is a single label, with a TTL written as a number or in BIND units (`1H`, `2D`, `1W`, `1H30M`). Records with a dotted name (`ns1.corp`) or a trailing comment are skipped. On a real public zone file used as a test, 21 record lines were skipped for those two reasons.
-
 Mapping your own column names and date format, from the second example dataset:
 
 ```toml
@@ -196,17 +194,6 @@ Name problems (names that point nowhere, or at something retired)
 **Documents.** `python3 -m infra_kb import manual.pdf notice.html --into mykb/raw/runbooks` converts PDF, Word, PowerPoint and web pages into Markdown runbooks you can read and edit (`pip install -e ".[docs]"`). Or leave them as they are and build with `--ml docs`.
 
 **Secrets.** Every source file is scanned as it is read for known secret formats: AWS, GitHub, Slack, Stripe and Google keys, private key blocks (a block with no END line is masked to the end of the file, and one that lost its BEGIN line is masked above its END), JWTs, passwords inside URLs, bearer tokens and `Authorization` header values, and random-looking values assigned to names such as `password`, `pass`, `pw`, `passcode`, `credentials`, `token` or `api key` (a space or a zero-width character inside the name does not hide it, and full-width letters are folded to plain ones first). A value after a command-line flag (`--password <value>`, `curl -u user:<value>`) is caught the same way. Tabular sources are read with their headers: in a `.csv` or `.tsv` file a column whose name contains such a word (`db_password`, `Admin Password`) is masked whole, and so is the cell after a `password` cell in a name,value layout; in a Markdown table the same goes for a password column and for a `| password | value |` row. Columns named like a setting (`password_policy`, `token_max_age`) are left alone. Matches are masked in everything the store keeps, so search, answers and the MCP server do not show them, and `check` lists the file and line so you can fix the source. Masking is applied to a normalised copy of the text (Unicode NFKC, zero-width characters removed), so stored text can differ from the file in such characters. The rules are adapted from [Gitleaks](https://github.com/gitleaks/gitleaks) (MIT); run Gitleaks itself on your repositories for full coverage. With `--ml pii`, a model also masks the people's names, phone numbers, emails and addresses it finds in runbooks and documents. Other sources, such as CSV exports, are not scrubbed for personal data.
-
-What still gets through the secret scan (it is pattern matching, not understanding):
-
-- a value on the line after its name (`password:` then the value indented below, or an INI-style name alone on a line)
-- a value in prose or an arrow (`the password is ...`, `password -> ...`, `password - ...`), or after a name with only spaces or a tab and no `:` or `=`
-- a secret in the cell next to a name in HTML tables, in a JSON array of pairs (`["password", "..."]`), or in a tabular source whose password column has a name with no known word (such as `Kennwort`, `heslo` or `creds`)
-- names spelled with look-alike letters from another alphabet (a Cyrillic `а` in `password`), with letters spread apart (`p a s s w o r d`), or with variation selectors
-- a name with a digit in place of other letters than `o` (`pa55word`), or glued to a flag (`mysql -p<value>`)
-- a short or simple assigned password (under 8 characters or low entropy) outside a secret column, and a value that reads like a documentation placeholder
-- a password column that holds an empty value, `n/a`, `none`, `yes`, `no` or similar, which is left as written
-- a Markdown or CSV cell that holds a secret next to a name of more than four words or 40 characters
 
 **Licenses.** infra-kb is MIT, so you can copy, change and use it for your own or your company's data. The standard mode uses only the Python standard library. Every optional tool and model is permissively licensed (MIT or Apache-2.0, listed in the table under ML mode); the models are downloaded from Hugging Face on first use, not shipped in this repo, and each keeps its own license.
 
@@ -295,7 +282,7 @@ B  $ python3 -m infra_kb --ml search "steps to fail over the payments database" 
    [both, rerank 0.4] data/raw/runbooks/payments-api-restart.md:11  [payments-api-restart] Steps:  ...
 ```
 
-Keywords match "payments" and "database" all over and never reach the failover steps. The reranker reads the question next to each result and puts the failover Steps first. It is not always right: for "promote the standby database" it ranks the session-cache Steps first, because that section says "standby" and "database".
+Keywords match "payments" and "database" all over and never reach the failover steps. The reranker reads the question next to each result and puts the failover Steps first.
 
 **3. A misspelled host name in the backup report** (`cahce-prod-01`)
 
@@ -408,12 +395,6 @@ Standard mode lists the PDF, Word and HTML files it skipped instead of pretendin
 
 **Where the two modes agree.** When a question shares words with a runbook, keyword search already finds it: "users keep getting logged out after a release" puts `redis-sessions-flush` first in both modes. ML mode adds the most when the words differ, names are messy, a runbook mentions something nobody listed, or a file holds something that should not be served.
 
-**What the real models got wrong first.** The first run with all eight tools found three false alarms in the sample data, each since fixed:
-
-- The privacy model marked "a Kestrel Freight employee" as a person at 0.62. Real names and numbers score 1.00, so the bar is now 0.7.
-- GLiNER read the HTTP status `410` in the carrier notice as a server name. Bare numbers are no longer treated as system names.
-- The injection guard flagged a Steps section at 0.94 because one step said to move a key to the vault. Telling someone what to do with a credential is close to what an injection looks like. The planted key now sits in a line that only describes the config (0.14), and the flag stays a warning, never a deletion, for cases like this.
-
 ## Use it from an AI agent (MCP)
 
 `python3 -m infra_kb mcp` serves the knowledge base over the [Model Context Protocol](https://modelcontextprotocol.io) on stdio, so an agent such as Claude Code or Claude Desktop can query it. It offers five tools: `ask` (a cited answer with its flags), `search`, `check`, `graph` (a Mermaid diagram) and `sources`. The agent gets the same cited lines a person does, so it can quote file and line instead of guessing. Known secret formats are masked before anything reaches the store, and in ML mode so are the people's details the model finds in runbooks and documents (not in other sources); sections the injection guard flags come back with their text withheld and a note saying why.
@@ -473,6 +454,8 @@ The key test opens every fact's cited file at its cited line and checks that the
 - [x] Every library and model used is MIT or Apache-2.0 licensed
 - [x] An MCP server lets AI agents query the same traced answers
 - [x] All sample data is invented; nothing comes from a real company or person
+
+Scope, known limits and what has not been tested: [docs/LIMITS.md](docs/LIMITS.md).
 
 ## License
 
