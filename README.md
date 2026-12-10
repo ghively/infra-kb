@@ -140,6 +140,8 @@ python3 -m infra_kb --data mykb ask "who owns example-web-01?"
 | `dns_zone`, `terraform_state`, `monitoring_agents`, `service_catalog` | A BIND zone file, Terraform state, a monitoring agent list, a TOML service catalog. |
 | `runbooks_md` | A folder of Markdown files. Front matter is optional. With `--ml docs` it also reads PDF, Word, PowerPoint and HTML files in the folder. |
 
+`dns_zone` reads A records whose name is a single label, with a TTL written as a number or in BIND units (`1H`, `2D`, `1W`, `1H30M`). Records with a dotted name (`ns1.corp`) or a trailing comment are skipped. On a real public zone file used as a test, 21 record lines were skipped for those two reasons.
+
 Mapping your own column names and date format, from the second example dataset:
 
 ```toml
