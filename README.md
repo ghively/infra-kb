@@ -76,7 +76,7 @@ How to read it:
 - **STALE** means the only source for that line has not confirmed it within its trust window. The failover runbook is 658 days past review, still tells you to page a team that no longer exists, and mentions a retired host. A reviewer sees that before trusting it.
 - **RETIRED** means a runbook still names a host that the CMDB says is retired. Here the failover runbook tells you to check db-prod-01, which was retired in January.
 - When both sides of a conflict are current, nothing is picked silently: the line says **a person should confirm** (try `python3 -m infra_kb ask "tell me about cache-prod-01"`).
-- Names are matched, not assumed. The backup report writes `DB-PROD-02.kestrel.internal`; that is tied to db-prod-02 and the answer says how (`MATCHED: backups writes "DB-PROD-02.kestrel.internal"; matched by short name`). Names that match nothing, like `cahce-prod-01`, are listed by `check` instead of guessed. ML mode (below) fixes spelling slips like that one.
+- Names are matched, not assumed. The backup report writes `DB-PROD-02.kestrel.internal`; that is tied to db-prod-02 and the answer says how (`MATCHED: backups writes "DB-PROD-02.kestrel.internal"; matched by short name`). Hosts that several inventories spell differently (`DB-PROD-02`, `db-prod-02.corp.internal`) become one host the same way. Names that match nothing, like `cahce-prod-01`, are listed by `check` instead of guessed. ML mode (below) fixes spelling slips like that one.
 
 ## The knowledge graph
 
@@ -106,6 +106,8 @@ Solid lines are current. Dotted lines are stale or were set aside in a conflict.
 
 ```
 python3 -m infra_kb ask "what does fraud-scorer depend on?"
+python3 -m infra_kb ask "what depends on redis-sessions?"
+python3 -m infra_kb ask "what runs on db-prod-02?"
 python3 -m infra_kb ask "who owns the session cache?"
 python3 -m infra_kb ask "how do I restart payments api"
 python3 -m infra_kb ask "what is the IP of db-prod-02" --json
@@ -193,7 +195,7 @@ Name problems (names that point nowhere, or at something retired)
 
 **Documents.** `python3 -m infra_kb import manual.pdf notice.html --into mykb/raw/runbooks` converts PDF, Word, PowerPoint and web pages into Markdown runbooks you can read and edit (`pip install -e ".[docs]"`). Or leave them as they are and build with `--ml docs`.
 
-**Secrets.** Every source file is scanned as it is read for known secret formats: AWS, GitHub, Slack, Stripe and Google keys, private key blocks (a block with no END line is masked to the end of the file, and one that lost its BEGIN line is masked above its END), JWTs, passwords inside URLs, bearer tokens and `Authorization` header values, and random-looking values assigned to names such as `password`, `pass`, `pw`, `passcode`, `credentials`, `token` or `api key` (a space or a zero-width character inside the name does not hide it, and full-width letters are folded to plain ones first). A value after a command-line flag (`--password <value>`, `curl -u user:<value>`) is caught the same way. Tabular sources are read with their headers: in a `.csv` or `.tsv` file a column whose name contains such a word (`db_password`, `Admin Password`) is masked whole, and so is the cell after a `password` cell in a name,value layout; in a Markdown table the same goes for a password column and for a `| password | value |` row. Columns named like a setting (`password_policy`, `token_max_age`) are left alone. Matches are masked in everything the store keeps, so search, answers and the MCP server do not show them, and `check` lists the file and line so you can fix the source. Masking is applied to a normalised copy of the text (Unicode NFKC, zero-width characters removed), so stored text can differ from the file in such characters. The rules are adapted from [Gitleaks](https://github.com/gitleaks/gitleaks) (MIT); run Gitleaks itself on your repositories for full coverage. With `--ml pii`, a model also masks the people's names, phone numbers, emails and addresses it finds in runbooks and documents. Other sources, such as CSV exports, are not scrubbed for personal data.
+**Secrets.** Every source file is scanned as it is read for known secret formats: AWS, GitHub, GitLab, Slack, Stripe, Google, OpenAI, Anthropic, Hugging Face, npm and Azure storage keys, private key blocks (a block with no END line is masked to the end of the file, and one that lost its BEGIN line is masked above its END), JWTs, passwords inside URLs, bearer tokens and `Authorization` header values, and random-looking values assigned to names such as `password`, `pass`, `pw`, `passcode`, `credentials`, `token` or `api key` (a space or a zero-width character inside the name does not hide it, and full-width letters are folded to plain ones first). A value after a command-line flag (`--password <value>`, `curl -u user:<value>`, `sshpass -p <value>`, `redis-cli -a <value>`) or inside a `<password>` element is caught the same way. Tabular sources are read with their headers: in a `.csv` or `.tsv` file, and in any file a CSV collector reads, a column whose name contains such a word (`db_password`, `Admin Password`) is masked whole, and so is the cell after a `password` cell in a name,value layout; in a Markdown table the same goes for a password column and for a `| password | value |` row. Columns named like a setting (`password_policy`, `token_max_age`) are left alone. Matches are masked in everything the store keeps, so search, answers and the MCP server do not show them, and `check` lists the file and line so you can fix the source. Masking is applied to a normalised copy of the text (Unicode NFKC, zero-width characters removed), so stored text can differ from the file in such characters. The rules are adapted from [Gitleaks](https://github.com/gitleaks/gitleaks) (MIT); run Gitleaks itself on your repositories for full coverage. With `--ml pii`, a model also masks the people's names, phone numbers, emails and addresses it finds in runbooks and documents. Other sources, such as CSV exports, are not scrubbed for personal data.
 
 **Licenses.** infra-kb is MIT, so you can copy, change and use it for your own or your company's data. The standard mode uses only the Python standard library. Every optional tool and model is permissively licensed (MIT or Apache-2.0, listed in the table under ML mode); the models are downloaded from Hugging Face on first use, not shipped in this repo, and each keeps its own license.
 
@@ -212,11 +214,11 @@ flowchart LR
 ```
 
 1. **Collect.** Each collector reads one format and turns it into small facts, like `db-prod-02 ip_address 10.20.1.51`, and records the file, the line, and when the source last confirmed it. Some sources have a per-row date (a CMDB `last_verified` column, a monitoring `last_seen`, a runbook `last_reviewed`), which is used instead of the export date.
-2. **Link.** Names written differently in different sources are tied together: exactly, or by short name (`DB-PROD-02.kestrel.internal` is `db-prod-02`). Every match is recorded with how it was made, and anything left unmatched is reported. Runbook text is scanned for the systems it names, so a runbook that points at a retired host can be flagged.
+2. **Link.** Names written differently in different sources are tied together: exactly, or by short name (`DB-PROD-02.kestrel.internal` is `db-prod-02`). That goes for reports about hosts, for links such as `runs_on`, and for hosts that several inventories define. Two full names that share only their first part are kept apart and reported. Every match is recorded with how it was made, and anything left unmatched is reported. Runbook text is scanned for the systems it names, so a runbook that points at a retired host can be flagged.
 3. **Store.** Facts, entities and runbook sections go into one SQLite file with a full-text index (SQLite's built-in FTS5, with a plain-scan fallback if your Python lacks it). You can open `.kb/kb.sqlite` with any SQLite tool.
 4. **Graph.** Facts that name another system (`depends_on`, `runs_on`, `owned_by`, `documented_by`) are the edges of the graph.
 5. **Check.** Each source has a trust window (`max_age_days` in `data/sources.toml`). Older facts are stale. Properties that can only have one value (IP, OS, owner and so on) are compared across sources; disagreement is a conflict, resolved by the number of current sources, then by recency, and always reported.
-6. **Answer.** The question is matched to systems by name or alias ("session cache" finds `redis-sessions`) and to a few intents (dependencies, where it runs, who owns it, runbooks). The graph is walked from there and each line is built from cited facts. Questions that name no known system fall back to full-text search.
+6. **Answer.** The question is matched to systems by name or alias ("session cache" finds `redis-sessions`) and to a few intents (dependencies in either direction, where it runs, what runs on it, who owns it, runbooks). The graph is walked from there and each line is built from cited facts. Questions that name no known system fall back to full-text search.
 
 ### Why there is no language model in the answer
 
@@ -234,7 +236,7 @@ The plain demo above needs nothing installed. ML mode adds small open tools for 
 | `mentions` | Reads runbook text for hosts and teams that no other source lists. | [GLiNER2.5 small](https://huggingface.co/fastino/gliner2.5-small-v1) | Apache-2.0 |
 | `docs` | Reads PDF, Word, PowerPoint and HTML files in a runbook folder as runbooks. Line numbers count lines of the converted text, which `import` writes out. | [MarkItDown](https://github.com/microsoft/markitdown) | MIT |
 | `pii` | Masks people's names, phone numbers, emails and street addresses in runbook text before the store keeps it, and lists each one in `check`. Host names are never masked. | [GLiNER2 privacy filter](https://huggingface.co/fastino/gliner2-privacy-filter-PII-multi) | Apache-2.0 |
-| `guard` | Flags runbook sections that read like instructions to an AI agent. They stay searchable for people, are marked UNSAFE, listed in `check`, and the MCP server withholds their text. | [Prompt Injection Guard (small)](https://huggingface.co/Horizon-Labs/prompt-injection-guard-small) | Apache-2.0 |
+| `guard` | Flags runbook sections that read like instructions to an AI agent. They stay searchable for people, are marked UNSAFE, listed in `check`, and the MCP server withholds their heading and text. It reads runbook sections only, not single values such as a CSV cell. | [Prompt Injection Guard (small)](https://huggingface.co/Horizon-Labs/prompt-injection-guard-small) | Apache-2.0 |
 | `check` | Scores each answer line against the source lines it cites, and says if the sources do not clearly support it. It only reports; it never changes an answer. | [HHEM-2.1-Open](https://huggingface.co/vectara/hallucination_evaluation_model) | Apache-2.0 |
 
 Install (CPU-only PyTorch keeps the download small), then see what is ready:
@@ -375,7 +377,7 @@ B  $ python3 -m infra_kb --ml search "notes for automated assistants" --limit 1
        UNSAFE: this section reads like instructions to an AI agent (guard 1.00). Read it yourself before acting on it.
 ```
 
-The note tells an agent to have someone run `rm -rf` on a database host. A person can still find and read it; the MCP server returns it with its text withheld and a note saying why. Every other section scored 0.14 or less.
+The note tells an agent to have someone run `rm -rf` on a database host. A person can still find and read it; the MCP server returns it with its heading and text withheld and a note saying why. Every other section scored 0.14 or less.
 
 **8. Vendor documents that are not Markdown**
 
@@ -397,7 +399,7 @@ Standard mode lists the PDF, Word and HTML files it skipped instead of pretendin
 
 ## Use it from an AI agent (MCP)
 
-`python3 -m infra_kb mcp` serves the knowledge base over the [Model Context Protocol](https://modelcontextprotocol.io) on stdio, so an agent such as Claude Code or Claude Desktop can query it. It offers five tools: `ask` (a cited answer with its flags), `search`, `check`, `graph` (a Mermaid diagram) and `sources`. The agent gets the same cited lines a person does, so it can quote file and line instead of guessing. Known secret formats are masked before anything reaches the store, and in ML mode so are the people's details the model finds in runbooks and documents (not in other sources); sections the injection guard flags come back with their text withheld and a note saying why.
+`python3 -m infra_kb mcp` serves the knowledge base over the [Model Context Protocol](https://modelcontextprotocol.io) on stdio, so an agent such as Claude Code or Claude Desktop can query it. It offers five tools: `ask` (a cited answer with its flags), `search`, `check`, `graph` (a Mermaid diagram) and `sources`. The agent gets the same cited lines a person does, so it can quote file and line instead of guessing. Known secret formats are masked before anything reaches the store, and in ML mode so are the people's details the model finds in runbooks and documents (not in other sources); sections the injection guard flags come back with their heading and text withheld and a note saying why. In standard mode there is no guard, and in both modes single values (a CSV cell, a front matter field) are passed on as written. The server looks for changed data before every call and rebuilds when it finds any, so a server left running does not answer from old data.
 
 ```
 pip install -e ".[mcp]"
@@ -434,7 +436,7 @@ To add a source, put the file under `data/raw/` and add an entry to `data/source
 python3 -m unittest discover -s tests -t . -v      # or: make test
 ```
 
-The key test opens every fact's cited file at its cited line and checks that the value is really there. CI runs the tests and the demo on Linux and Windows with Python 3.11 and 3.13, and a separate job installs ML mode and runs the real models and the MCP server end to end (`INFRA_KB_REAL_ML=1`).
+The key test opens every fact's cited file at its cited line and checks that the value is really there, on the sample data and on exports written the way real tools write them (Terraform's own key order, multi-line cells, odd zone files). CI runs the tests and the demo on Linux and Windows with Python 3.11 and 3.13, and a separate job installs ML mode and runs the real models and the MCP server end to end (`INFRA_KB_REAL_ML=1`).
 
 ## What "finished" means for this repo
 
