@@ -311,7 +311,7 @@ def cmd_import(args) -> int:
 def cmd_mcp(args, kb) -> int:
     from infra_kb.mcp_server import create_server
 
-    create_server(kb).run("stdio")
+    create_server(kb, lambda opened: _refresh(args, opened)).run("stdio")
     return 0
 
 

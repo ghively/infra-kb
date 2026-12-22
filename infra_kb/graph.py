@@ -3,6 +3,8 @@ owned_by, documented_by) are links. Conflicting links are kept and marked."""
 
 from __future__ import annotations
 
+import html
+import re
 from dataclasses import dataclass
 
 from infra_kb.checks import Resolution
@@ -46,8 +48,20 @@ def neighborhood(kb, start: str, depth: int = 2) -> list[Edge]:
 
 def to_mermaid(kb, edges: list[Edge]) -> str:
     """Render edges as a Mermaid flowchart (GitHub draws these in Markdown)."""
+    ids: dict[str, str] = {}
+
     def node_id(name: str) -> str:
-        return name.replace("-", "_").replace(".", "_")
+        """Letters, digits and _ only, and never the same id for two names. "end" is a Mermaid keyword."""
+        if name not in ids:
+            base = re.sub(r"\W", "_", name, flags=re.ASCII)
+            taken, wanted, n = {"end", *(i.lower() for i in ids.values())}, base, 2
+            while wanted.lower() in taken:
+                wanted, n = f"{base}_{n}", n + 1
+            ids[name] = wanted
+        return ids[name]
+
+    def label_text(name: str) -> str:
+        return html.escape(name).replace("&quot;", "#quot;")
 
     lines = ["flowchart LR"]
     nodes = []
@@ -56,7 +70,7 @@ def to_mermaid(kb, edges: list[Edge]) -> str:
             if n not in nodes:
                 nodes.append(n)
     for n in nodes:
-        lines.append(f'    {node_id(n)}["{n}<br/><i>{kb.kind(n)}</i>"]')
+        lines.append(f'    {node_id(n)}["{label_text(n)}<br/><i>{label_text(kb.kind(n))}</i>"]')
     for e in edges:
         label = e.predicate.replace("_", " ")
         if not e.kept:

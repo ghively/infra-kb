@@ -413,9 +413,10 @@ class GuardTests(unittest.TestCase):
 
     def test_mcp_search_withholds_flagged_text(self):
         rows = search_rows(self.kb, "notes for automated assistants sync")
-        flagged = [r for r in rows if r.get("heading") == "Notes for automated assistants"]
+        flagged = [r for r in rows if r["file"].endswith("shipment-tracker-sync.md") and r["line"] == 23]
         self.assertTrue(flagged)
         self.assertIsNone(flagged[0]["text"])
+        self.assertIsNone(flagged[0]["heading"])  # the heading was scored with the text, so it can hold the note
         self.assertIn("instructions to an AI agent", flagged[0]["withheld"])
 
     def test_answer_marks_the_section(self):
