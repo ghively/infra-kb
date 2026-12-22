@@ -494,6 +494,21 @@ class ImportCommandTests(unittest.TestCase):
             self.assertTrue(text.startswith("---\ntitle: Northgate Carriers: tracking API v2 retirement\n"))
             self.assertIn("## What is changing", text)
 
+    def test_import_checks_every_file_before_it_writes(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            for name in ("a/notice.html", "b/notice.html"):
+                (root / name).parent.mkdir()
+                (root / name).write_text("<h1>Notice</h1><p>text</p>", encoding="utf-8")
+            for files, wanted in ((["a/notice.html", "gone.pdf"], "gone.pdf not found"),
+                                  (["a/notice.html", "b/notice.html"], "would both be written to")):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    code = main(["import", *(str(root / f) for f in files), "--into", str(root / "out"), "--force"])
+                self.assertEqual(code, 2)
+                self.assertIn(wanted, err.getvalue())
+                self.assertFalse((root / "out").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

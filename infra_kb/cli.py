@@ -11,7 +11,7 @@ from pathlib import Path
 from infra_kb import store
 from infra_kb.ask import answer, render
 from infra_kb.checks import age_days, all_findings, link_problems
-from infra_kb.collectors import CollectorError
+from infra_kb.collectors import CollectorError, first_heading
 
 EXAMPLE_QUESTION = "Where does the payments-api database run, and who do I page if it goes down?"
 
@@ -38,8 +38,27 @@ def _open(args) -> store.KnowledgeBase:
         store.build(args.data, args.db, args.ml)
     kb = store.KnowledgeBase(args.db, args.ml)
     if args.as_of:
-        kb.as_of = date.today() if args.as_of == "today" else date.fromisoformat(args.as_of)
+        kb.as_of = date.today() if args.as_of == "today" else args.as_of
     return kb
+
+
+def _refresh(args, kb: store.KnowledgeBase) -> store.KnowledgeBase:
+    """For a long-running server: the same store while nothing changed, else a newly opened one."""
+    if kb.fingerprint == store.fingerprint(args.data) and kb.opened_on == date.today():
+        return kb
+    kb.close()  # first, because Windows cannot replace an open file; opening it again is always safe
+    kb.fingerprint = ""  # if the new data cannot be read, try again on the next call
+    args.rebuild = False
+    return _open(args)
+
+
+def _as_of(text: str):
+    if text == "today":  # kept as a word, so a server left running moves on to the next day
+        return text
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a date: use YYYY-MM-DD or 'today'") from None
 
 
 def ask(kb, question: str):
@@ -259,15 +278,30 @@ def cmd_import(args) -> int:
     if importlib.util.find_spec("markitdown") is None:
         print('infra_kb: import needs MarkItDown. Install it with: pip install -e ".[docs]"', file=sys.stderr)
         return 2
+    targets: dict[Path, Path] = {}
+    for source in args.files:  # check everything first, so a mistake converts nothing
+        target = args.into / f"{source.stem}.md"
+        problem = None
+        if not source.is_file():
+            problem = f"{source} not found"
+        elif target in targets:
+            problem = f"{targets[target]} and {source} would both be written to {target}; rename one"
+        elif target.exists() and not args.force:
+            problem = f"{target} exists; use --force to replace it"
+        if problem:
+            print(f"infra_kb: {problem}", file=sys.stderr)
+            return 2
+        targets[target] = source
     converter = DocConverter()
     args.into.mkdir(parents=True, exist_ok=True)
-    for source in args.files:
-        target = args.into / f"{source.stem}.md"
-        if target.exists() and not args.force:
-            print(f"infra_kb: {target} exists; use --force to replace it", file=sys.stderr)
+    for target, source in targets.items():
+        try:
+            converted = converter.convert(source)
+        except Exception as exc:  # each file format has its own converter, with its own errors
+            print(f"infra_kb: {source} could not be converted: {exc}", file=sys.stderr)
             return 2
-        text, found = secrets.scan(converter.convert(source))
-        title = next((ln.lstrip("#").strip() for ln in text.splitlines() if ln.startswith("# ")), source.stem)
+        text, found = secrets.scan(converted)
+        title = first_heading(text.split("\n")) or source.stem
         target.write_text(f"---\ntitle: {title}\nconverted_from: {source.name}\n---\n{text}", encoding="utf-8")
         masked = f" ({len(found)} secrets masked)" if found else ""
         print(f"{source} -> {target}{masked}")
@@ -288,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ml", nargs="?", const="all", metavar="FEATURES",
                         help="switch on optional ML features: all (default) or a list such as names,search. "
                              "See: python -m infra_kb ml")
-    parser.add_argument("--as-of", help="date to judge staleness against: YYYY-MM-DD or 'today' "
+    parser.add_argument("--as-of", type=_as_of, help="date to judge staleness against: YYYY-MM-DD or 'today' "
                                         "(default: as_of in data/sources.toml)")
     parser.add_argument("--rebuild", action="store_true", help="rebuild the store before running")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -350,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
             return args.func(args)
         with _open(args) as kb:
             return args.func(args, kb)
-    except (store.ManifestError, CollectorError) as exc:
+    except (store.ManifestError, store.StoreError, CollectorError, OSError) as exc:
         print(f"infra_kb: {exc}", file=sys.stderr)
         return 2
 

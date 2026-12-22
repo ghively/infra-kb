@@ -64,6 +64,9 @@ class DnsTtlTests(unittest.TestCase):
             def fact(self, name, predicate, value, line_no, *rest):
                 found.append((name, predicate, value, line_no))
 
+            def skipped(self, detail):
+                pass
+
         collectors.dns_zone(Sink(), text)
         return found
 

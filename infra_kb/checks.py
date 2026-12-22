@@ -112,7 +112,8 @@ class LinkProblem:
     """A name that could not be tied to a known system, or that points at the wrong one."""
 
     kind: str  # retired (a runbook names a retired host), unknown (names something no source lists),
-    #            unmatched (a row about a name that matches no known host)
+    #            unmatched (a row about a name that matches no known host),
+    #            ambiguous (a host that may be the same as another one)
     text: str
     facts: list[Fact]
 
@@ -141,6 +142,11 @@ def link_problems(kb) -> list[LinkProblem]:
     for link in kb.links:
         if link.role == "subject" and link.entity is None:
             facts = [f for f in kb.facts if f.path == link.path and f.line == link.line]
+            if link.method == "ambiguous":
+                problems.append(LinkProblem(
+                    "ambiguous", f'{link.source_id} lists "{link.raw}", which may be the same host as {link.label}; '
+                    "they are kept apart", facts))
+                continue
             problems.append(LinkProblem(
                 "unmatched", f'{link.source_id} lists "{link.raw}", which matches no known host', facts))
     return problems
