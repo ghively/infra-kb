@@ -7,17 +7,18 @@ back to a plain LIKE scan when it is not, so nothing needs to be installed.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import sqlite3
 import tomllib
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
-from infra_kb.collectors import collect_all, source_files
-from infra_kb.link import find_mentions, resolve_subjects
-from infra_kb.model import SINGLE_VALUED, Entity, Fact, Finding, NameLink, Passage, Source
+from infra_kb.collectors import collect_all, source_files, unread_files
+from infra_kb.link import find_mentions, merge_hosts, resolve_subjects
+from infra_kb.model import SINGLE_VALUED, Collected, Entity, Fact, Finding, NameLink, Passage, Source
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATA = REPO_ROOT / "data"
@@ -53,11 +54,27 @@ class ManifestError(Exception):
     pass
 
 
+class StoreError(Exception):
+    pass
+
+
 @dataclass
 class Manifest:
     as_of: date | None  # None: judge staleness against today
     sources: list[Source]
     single_valued: frozenset[str]  # extra properties that can only have one true value
+
+
+def _manifest_date(path: Path, key: str, value) -> date:
+    """A date from sources.toml, written as 2026-01-31, "2026-01-31" or with a time."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise ManifestError(f"{path}: {key} = {value!r} is not a date; write it as 2026-01-31") from None
 
 
 def load_manifest(data_dir: Path) -> Manifest:
@@ -67,23 +84,32 @@ def load_manifest(data_dir: Path) -> Manifest:
         raise ManifestError(f"{path} not found. Start a data folder with: python -m infra_kb init <folder>")
     try:
         manifest = tomllib.loads(path.read_text(encoding="utf-8"))
-    except tomllib.TOMLDecodeError as exc:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise ManifestError(f"{path}: {exc}") from None
+    entries = manifest.get("source", [])
+    if not isinstance(entries, list) or not all(isinstance(s, dict) for s in entries):
+        raise ManifestError(f"{path}: write each source as its own [[source]] table")
+    as_of = _manifest_date(path, "as_of", manifest["as_of"]) if "as_of" in manifest else None
     today = date.today()
     sources, seen = [], set()
-    for i, s in enumerate(manifest.get("source", []), start=1):
-        missing = [k for k in ("id", "path", "collector") if k not in s]
+    for i, s in enumerate(entries, start=1):
+        missing = [k for k in ("id", "path", "collector") if not isinstance(s.get(k), str)]
         if missing:
             raise ManifestError(f"{path}: source {i} is missing {', '.join(missing)}")
         if s["id"] in seen:
             raise ManifestError(f"{path}: two sources have the id {s['id']!r}")
         seen.add(s["id"])
-        collected = s.get("collected_at", manifest.get("as_of", today))
-        sources.append(Source(s["id"], s["path"], s["collector"], collected, int(s.get("max_age_days", 365)),
+        if Path(s["path"]).anchor:
+            raise ManifestError(f"{path}: source {s['id']!r}: path must be relative to the data folder, not {s['path']}")
+        collected = _manifest_date(path, f"source {s['id']!r}: collected_at", s.get("collected_at", as_of or today))
+        max_age = s.get("max_age_days", 365)
+        if type(max_age) is not int:
+            raise ManifestError(f"{path}: source {s['id']!r}: max_age_days = {max_age!r} is not a whole number")
+        sources.append(Source(s["id"], s["path"], s["collector"], collected, max_age,
                               s.get("description", s["id"]), dict(s.get("options", {}))))
     if not sources:
         raise ManifestError(f"{path} lists no [[source]] entries")
-    return Manifest(manifest.get("as_of"), sources, frozenset(manifest.get("single_valued", [])))
+    return Manifest(as_of, sources, frozenset(manifest.get("single_valued", [])))
 
 
 def fingerprint(data_dir: Path) -> str:
@@ -108,6 +134,8 @@ def fingerprint(data_dir: Path) -> str:
         for f in source_files(data_dir, s, must_exist=False):
             h.update(f"\0{f.relative_to(data_dir).as_posix()}\0".encode())
             h.update(f.read_bytes())
+        for f, _why in unread_files(data_dir, s):  # listed by `check`, so a new one matters too
+            h.update(f"\0unread {f.name}\0".encode())
     return h.hexdigest()
 
 
@@ -121,6 +149,13 @@ def stored_meta(db_path: Path) -> dict[str, str]:
             conn.close()
     except sqlite3.Error:
         return {}
+
+
+def _refuse_other_files(db_path: Path) -> None:
+    """Building replaces the store file, so never do that to a file that is not a store."""
+    if db_path.exists() and not (db_path.is_file() and (db_path.stat().st_size == 0 or "fts5" in stored_meta(db_path))):
+        raise StoreError(f"{db_path} exists and is not an infra-kb store, so it was left alone. "
+                         "Choose another --db, or remove it yourself.")
 
 
 def _has_fts5(conn: sqlite3.Connection) -> bool:
@@ -137,16 +172,34 @@ def build(data_dir: Path = DEFAULT_DATA, db_path: Path = DEFAULT_DB, ml=None) ->
 
     ml (an infra_kb.ml.ML) switches on the optional ML steps; None means standard library only.
     """
+    _refuse_other_files(db_path)
     manifest = load_manifest(data_dir)
     sources = manifest.sources
+    built_from = fingerprint(data_dir)  # taken first: a file edited during the build means a rebuild next time
     collected = collect_all(data_dir, sources, ml)
+    merge_hosts(collected)
     resolve_subjects(collected, ml)
     find_mentions(collected, data_dir, sources, ml)
 
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    if db_path.exists():
-        db_path.unlink()
-    conn = sqlite3.connect(db_path)
+    # Written beside the old store and swapped in when finished, so nobody opens half a store.
+    new_path = db_path.with_name(f"{db_path.name}.{os.getpid()}.new")
+    new_path.unlink(missing_ok=True)
+    conn = sqlite3.connect(new_path)
+    try:
+        _write(conn, data_dir, manifest, collected, built_from, ml)
+        conn.close()
+        os.replace(new_path, db_path)
+    finally:
+        conn.close()
+        new_path.unlink(missing_ok=True)
+    return {"sources": len(sources), "entities": len(collected.entities),
+            "facts": len(collected.facts), "passages": len(collected.passages)}
+
+
+def _write(conn: sqlite3.Connection, data_dir: Path, manifest: Manifest, collected: Collected, built_from: str,
+           ml) -> None:
+    sources = manifest.sources
     with conn:
         conn.executescript(SCHEMA)
         fts = _has_fts5(conn)
@@ -156,7 +209,7 @@ def build(data_dir: Path = DEFAULT_DATA, db_path: Path = DEFAULT_DB, ml=None) ->
             conn.execute("CREATE TABLE search (body TEXT, kind TEXT, ref INTEGER)")
         conn.executemany("INSERT INTO meta VALUES (?, ?)", [
             ("as_of", manifest.as_of.isoformat() if manifest.as_of else ""), ("fts5", str(int(fts))),
-            ("ml", ml.label if ml else ""), ("fingerprint", fingerprint(data_dir)),
+            ("ml", ml.label if ml else ""), ("fingerprint", built_from),
             ("data_dir", str(data_dir.resolve())), ("single_valued", "|".join(sorted(manifest.single_valued)))])
         for s in sources:
             conn.execute("INSERT INTO sources VALUES (?, ?, ?, ?, ?, ?)",
@@ -199,9 +252,6 @@ def build(data_dir: Path = DEFAULT_DATA, db_path: Path = DEFAULT_DB, ml=None) ->
             vectors = ml.model("search").encode([text for _kind, _ref, text in rows])
             conn.executemany("INSERT INTO vectors VALUES (?, ?, ?)",
                              [(kind, ref, pack(v)) for (kind, ref, _text), v in zip(rows, vectors)])
-    conn.close()
-    return {"sources": len(sources), "entities": len(collected.entities),
-            "facts": len(collected.facts), "passages": len(collected.passages)}
 
 
 @dataclass
@@ -229,7 +279,8 @@ class KnowledgeBase:
         # check_same_thread=False lets the MCP server answer from a worker thread; access is read-only.
         self.conn = sqlite3.connect(db_path, check_same_thread=False)
         meta = dict(self.conn.execute("SELECT key, value FROM meta"))
-        self.as_of = date.fromisoformat(meta["as_of"]) if meta["as_of"] else date.today()
+        self.opened_on = date.today()
+        self.as_of = date.fromisoformat(meta["as_of"]) if meta["as_of"] else self.opened_on
         self.fingerprint = meta.get("fingerprint", "")
         self.data_dir = Path(meta["data_dir"]) if meta.get("data_dir") else DEFAULT_DATA
         self.single_valued = SINGLE_VALUED | {p for p in meta.get("single_valued", "").split("|") if p}
@@ -241,7 +292,7 @@ class KnowledgeBase:
             for r in self.conn.execute("SELECT * FROM sources")
         }
         self.file_hashes = dict(self.conn.execute("SELECT path, sha256 FROM files"))
-        self._file_lines = {p: c.splitlines() for p, c in self.conn.execute("SELECT path, content FROM files")}
+        self._file_lines = {p: c.split("\n") for p, c in self.conn.execute("SELECT path, content FROM files")}
         self.links = [NameLink(*r) for r in self.conn.execute("SELECT * FROM name_links")]
         self._vectors = None  # loaded on the first meaning search
         self.entities = {
@@ -304,6 +355,10 @@ class KnowledgeBase:
         if predicate is not None:
             return list(self._index.get((subject, predicate), []))
         return [f for f in self.facts if f.subject == subject]
+
+    def linked_from(self, predicate: str, target: str) -> list[str]:
+        """The systems with a link of this kind to target, in the order they were read."""
+        return list(dict.fromkeys(f.subject for f in self.facts if f.predicate == predicate and f.value == target))
 
     def fact_groups(self) -> list[list[Fact]]:
         """All facts grouped by (subject, predicate), in a stable order."""

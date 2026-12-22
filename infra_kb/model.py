@@ -88,13 +88,14 @@ class NameLink:
 
     raw: str  # the name exactly as the source wrote it
     entity: str | None  # the system it was matched to, None if nothing matched
-    method: str  # exact, short name, spelling, model, none
+    method: str  # exact, short name, spelling, model, none, ambiguous
     score: float | None
     source_id: str
     path: str
     line: int
     role: str  # "subject" (a row about this name) or "mention" (named inside a runbook)
-    label: str = ""  # what a model said the name was, such as "host" or "team"
+    label: str = ""  # what a model said the name was, such as "host" or "team"; for an ambiguous
+    #                  name, the other hosts it could be
 
 
 @dataclass

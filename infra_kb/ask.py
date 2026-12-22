@@ -16,14 +16,16 @@ from infra_kb.checks import Resolution, age_days, is_stale, mention_problems
 from infra_kb.model import Fact, Passage
 
 INTENT_WORDS = {
-    "depends": ("depend", "upstream", "downstream", "rely", "relies"),
-    "location": ("where", "run", "host", "server", "ip", "address", "os", "located", "live"),
-    "owner": ("who", "own", "page", "call", "escalat", "team", "contact", "on-call", "oncall"),
-    "runbook": ("runbook", "how do", "how to", "fail", "down", "outage", "restart", "recover", "broken", "fix"),
+    "depends": ("depend", "dependency", "dependencies", "dependent", "upstream", "rely", "relies"),
+    "location": ("where", "run", "host", "hostname", "server", "ip", "address", "os", "located", "live"),
+    "owner": ("who", "whom", "whose", "own", "ownership", "page", "pager", "call", "escalat", "escalate",
+              "escalation", "team", "contact", "on-call", "oncall"),
+    "runbook": ("runbook", "how do", "how to", "fail", "failure", "failover", "down", "downtime", "outage", "restart",
+                "recover", "recovery", "broken", "fix"),
     "backup": ("backup", "backed up", "back up"),
 }
 KIND_WORDS = {
-    "database": ("database", "db", "postgres"),
+    "database": ("database", "db", "postgres", "postgresql"),
     "cache": ("cache", "redis"),
 }
 HOST_DETAILS = ("ip_address", "os", "status")
@@ -89,7 +91,8 @@ class Answer:
 
 
 def _has_word(text: str, word: str) -> bool:
-    return re.search(r"(?<![\w-])" + re.escape(word), text) is not None
+    """Whether text has this whole word, with or without an ordinary ending: run, runs, running."""
+    return re.search(rf"(?<![\w-]){re.escape(word)}(?:s|es|d|ed|er|ers|ing|ning)?(?![\w-])", text) is not None
 
 
 def link_entities(kb, question: str) -> list[str]:
@@ -112,6 +115,48 @@ def link_entities(kb, question: str) -> list[str]:
         found.append(name)
         taken.append((start, end))
     return found
+
+
+_THE = r"(?:(?:the|our|a|host|server|service|system|database|cache|team)\s+)*"
+REVERSE_WORDS = {  # what comes before a name when the question is about the systems that point at it
+    "depends_on": r"(?:depend(?:s|ing|ent)?|rely|relies|relying)\s+(?:up)?on|(?:use|need)s?|"
+                  r"(?:downstream|dependents?|blast\s+radius)\s+(?:of|from|for)",
+    "runs_on": r"(?:run|runs|running|live|lives|hosted|deployed)\s+on",
+    "owned_by": r"(?:owned|run|managed)\s+by",
+}
+
+
+def reverse_lookup(kb, question: str, starts: list[str]) -> tuple[str | None, list[str], str]:
+    """Read "what depends on X?", "what runs on X?" and "what does X own?", which ask for the
+    systems that point at X. Returns the link they follow, the names, and the rest of the question.
+    "Does Y depend on X?" is about Y, so it is not one of these."""
+    q = question.lower()
+    if not starts:
+        return None, [], q
+
+    def label(name: str) -> str:
+        names = (name, *kb.entities[name].aliases)
+        return "(?:" + "|".join(re.escape(n.lower()) for n in sorted(names, key=len, reverse=True)) + r")(?![\w-])"
+
+    lead = r"(?:\b(?:who|what|which)(?:\s+(?:else|all|\w+s))?\s+)?(?:\b(?:is|are|would|will)\s+)?"
+    first = _THE + label(starts[0])
+    patterns = [(predicate, rf"{lead}\b(?:{words})\s+{first}") for predicate, words in REVERSE_WORDS.items()]
+    patterns.append(("owned_by", rf"{lead}\b(?:do|does)\s+{first}(?:\s+team)?\s+(?:own|manage)\b"))
+    for predicate, pattern in patterns:
+        match = re.search(pattern, q)
+        if not match:
+            continue
+        names, end = [starts[0]], match.end()
+        for name in starts[1:]:  # "what depends on X and Y"
+            more = re.compile(rf"\s*(?:,|and|or)+\s*{_THE}{label(name)}").match(q, end)
+            if not more:
+                break
+            names.append(name)
+            end = more.end()
+        return predicate, names, q[:match.start()] + " " + q[end:]
+    if _has_word(q, "downstream"):
+        return "depends_on", starts, q.replace("downstream", " ")
+    return None, [], q
 
 
 def detect(question: str) -> tuple[set[str], str | None, tuple[str, ...]]:
@@ -186,8 +231,11 @@ class _Builder:
             flags.append("conflict")
             current = len({f.source_id for f in res.support if not is_stale(f, kb.sources, kb.as_of)})
             if res.tie:
-                notes.append(f"Kept {res.value} because it is the most recent, but both sides are current. "
-                             "A person should confirm which is right.")
+                newer = max(f.observed_at for f in res.support) > max(
+                    f.observed_at for _value, group in res.dissent for f in group)
+                why = "it is the most recent" if newer else "it was read first; the other value is just as recent"
+                sides = "both sides are current" if current else "neither side is current"
+                notes.append(f"Kept {res.value} because {why}, but {sides}. A person should confirm which is right.")
                 flags.append("needs-review")
             else:
                 plural = "source backs" if current == 1 else "sources back"
@@ -226,12 +274,13 @@ class _Builder:
         return resolutions
 
     def passage(self, item: Passage) -> None:
-        notes, flags = [], []
+        notes, flags, heading = [], [], f'"{item.heading}"'
         if item.guard is not None and item.guard >= GUARD_THRESHOLD:
+            heading = "heading withheld"  # it is part of the flagged text, and agents read answers
             notes.append(f"UNSAFE: this section reads like instructions to an AI agent (guard {item.guard:.2f}). "
                          "Read it yourself before acting on it.")
             flags.append("injection")
-        self.lines.append(Line(f'Most relevant section of {item.doc}: "{item.heading}".', [self.cite(item)],
+        self.lines.append(Line(f'Most relevant section of {item.doc}: {heading}.', [self.cite(item)],
                                notes, flags, claim=False))
 
 
@@ -250,7 +299,8 @@ def sentence(kb, subject: str, predicate: str, value: str) -> str:
 def answer(kb, question: str) -> Answer:
     b = _Builder(kb)
     starts = link_entities(kb, question)
-    intents, kind, details = detect(question)
+    predicate, targets, q = reverse_lookup(kb, question, starts)
+    intents, kind, details = detect(q)
 
     if not starts:
         hits = kb.search(question, limit=3)
@@ -261,21 +311,28 @@ def answer(kb, question: str) -> Answer:
                 b.say(hit.item.subject, hit.item.predicate, only={hit.item.value})
         return Answer(question, [], b.lines, b.citations)
 
+    if predicate:
+        for target in targets:
+            # What runs on a host needs it just as much as what depends on it.
+            for link in ("depends_on", "runs_on") if predicate == "depends_on" else (predicate,):
+                for name in kb.linked_from(link, target):
+                    b.say(name, link, only={target})
+        if not intents:
+            return Answer(question, starts, b.lines, b.citations)
+
     # Focus: what the question is really about. "the payments-api database" means
     # the database that payments-api depends on, not payments-api itself.
     focus: list[str] = []
     for start in starts:
         if kind and kb.kind(start) != kind:
-            targets = [r.value for r in kb.resolve(kb.facts_for(start, "depends_on"))
-                       if kb.kind(r.value) == kind]
-            if targets:
-                b.say(start, "depends_on", only=set(targets))
-                focus.extend(targets)
+            wanted = [r.value for r in kb.resolve(kb.facts_for(start, "depends_on"))
+                      if kb.kind(r.value) == kind]
+            if wanted:
+                b.say(start, "depends_on", only=set(wanted))
+                focus.extend(wanted)
                 continue
         focus.append(start)
     matched = list(dict.fromkeys(starts + focus))
-
-    q = question.lower()
 
     def named(name: str) -> list[str]:
         """Properties of name that the question names, such as "rack" or "firmware version"."""
@@ -284,26 +341,26 @@ def answer(kb, question: str) -> Answer:
 
     if not intents:
         for name in focus:
-            for predicate in named(name) or kb.predicates_for(name):
-                b.say(name, predicate)
+            for prop in named(name) or kb.predicates_for(name):
+                b.say(name, prop)
         return Answer(question, matched, b.lines, b.citations)
 
     for name in focus:
-        for predicate in named(name):
-            b.say(name, predicate)
+        for prop in named(name):
+            b.say(name, prop)
         if "depends" in intents:
             b.say(name, "depends_on")
         if "location" in intents:
             if kb.kind(name) == "host":
-                for predicate in details:
-                    b.say(name, predicate)
+                for prop in details:
+                    b.say(name, prop)
             for res in b.say(name, "runs_on"):
-                for predicate in details:
-                    b.say(res.value, predicate)
+                for prop in details:
+                    b.say(res.value, prop)
         if "owner" in intents:
             for res in b.say(name, "owned_by"):
-                for predicate in TEAM_DETAILS:
-                    b.say(res.value, predicate)
+                for prop in TEAM_DETAILS:
+                    b.say(res.value, prop)
         if "backup" in intents:
             hosts = [name] if kb.kind(name) == "host" else [
                 r.value for r in kb.resolve(kb.facts_for(name, "runs_on"))]

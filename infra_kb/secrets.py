@@ -41,9 +41,19 @@ RULES: list[tuple[str, re.Pattern]] = [
     ("aws-access-key-id", re.compile(r"\b(?P<secret>(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16})\b")),
     ("github-token", re.compile(r"\b(?P<secret>(?:ghp|gho|ghu|ghs|ghr)_[0-9a-zA-Z]{36})\b")),
     ("github-fine-grained-token", re.compile(r"\b(?P<secret>github_pat_\w{82})\b")),
+    ("gitlab-token", re.compile(r"\b(?P<secret>glpat-[\w-]{20,300})")),
     ("slack-token", re.compile(r"\b(?P<secret>xox[baprs]-[0-9a-zA-Z-]{10,250})")),
+    ("slack-app-token", re.compile(r"(?i)\b(?P<secret>xapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+)")),
+    ("slack-webhook-url", re.compile(
+        r"\bhooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)/(?P<secret>[\w+/-]{20,})")),
     ("stripe-key", re.compile(r"\b(?P<secret>(?:sk|rk)_(?:test|live|prod)_[a-zA-Z0-9]{10,99})\b")),
     ("gcp-api-key", re.compile(r"\b(?P<secret>AIza[\w-]{35})\b")),
+    ("anthropic-api-key", re.compile(r"\b(?P<secret>sk-ant-[\w-]{20,300})")),
+    ("openai-api-key", re.compile(
+        r"\b(?P<secret>sk-(?:(?:proj|svcacct|admin)-[\w-]{20,300}|[a-zA-Z0-9]{32,300}))")),
+    ("huggingface-token", re.compile(r"\b(?P<secret>hf_[a-zA-Z0-9]{30,100})\b")),
+    ("npm-token", re.compile(r"\b(?P<secret>npm_[a-zA-Z0-9]{36})\b")),
+    ("azure-storage-key", re.compile(r"(?i)\bAccountKey=(?P<secret>[a-z0-9+/]{40,200}={0,2})")),
     ("jwt", re.compile(r"\b(?P<secret>ey[a-zA-Z0-9]{17,}\.ey[a-zA-Z0-9/_-]{17,}\.[a-zA-Z0-9/_-]{10,}={0,2})")),
     # The password in scheme://user:password@host. A port number before / or ? is not one.
     # The lookbehinds here and below start each long run once, so long lines stay fast.
@@ -64,19 +74,29 @@ RULES: list[tuple[str, re.Pattern]] = [
         r"(?:\\*[\"'])?[*`]*\s*(?::=|=>|[:=])[*`]*\s*"
         r"(?:\\+[\"'](?P<escaped>[^\"'\\\n]{8,})"
         r"|(?P<q>[\"'`])(?P<quoted>(?:\\.|(?!(?P=q))[^\\\n])*)(?P=q)"
-        r"|[\"'`]?(?P<bare>[^\s\"'`,;]{8,}))")),
+        r"|[\"'`]?(?P<bare>[^\s\"'`,;]{8,}"
+        # A comma or semicolon early in the value, unless what follows it is the next name=value pair.
+        r"|[^\s\"'`,;]{1,7}(?:[,;](?![\w.-]+[ \t]*[:=])[^\s\"'`,;]+)+))")),
     # A command-line flag and its value after a space: --password Xk3...
     ("generic-password", re.compile(
         r"(?<![\w-])--?(?P<flag>[\w-]+)[ \t]+[\"']?"
         r"(?P<secret>[^\s\"'`,;<>$-][^\s\"'`,;]{7,})")),
+    # <password>value</password>
+    ("xml-element", re.compile(
+        r"<(?P<element>[\w.:-]{1,60})(?:[ \t][^<>]{0,200})?>[ \t]*(?P<secret>[^<>\s][^<>]*)</")),
+    # Commands whose option is always a password: sshpass -p Xk3..., redis-cli -a Xk3...
+    ("command-password", re.compile(
+        r"\b(?:sshpass[ \t]+-p[ \t]*|redis-cli\b[^\n|;&]{0,200}?[ \t]-a[ \t]+)[\"']?"
+        r"(?P<secret>[^\s\"'`;<>$]{3,})")),
     # curl -u user:password
     ("generic-password", re.compile(
-        r"(?<!\S)-u[ \t]+[\"']?[\w.@-]+:(?P<secret>[^\s\"'`,;<>$]{8,})")),
+        r"(?<!\S)(?:-u[ \t]+|--user[ \t=]+)[\"']?[\w.@-]+:(?P<secret>[^\s\"'`,;<>$]{8,})")),
 ]
 GENERIC_MIN_ENTROPY = 3.0
 ENTROPY_CHECKED = ("generic-password",)
 # Passwords and opaque tokens have no public prefix, so no part of them is shown.
-NO_PREVIEW = ("url-password", "bearer-token", "authorization-header", "generic-password")
+NO_PREVIEW = ("url-password", "bearer-token", "authorization-header", "generic-password", "slack-webhook-url",
+              "azure-storage-key", "xml-element", "command-password")
 # Private keys span lines, so they are handled apart from the one-line rules above.
 KEY_BEGIN = re.compile(r"-{4,5} ?BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)? ?-{4,5}")
 KEY_END = re.compile(r"-{4,5} ?END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)? ?-{4,5}")
@@ -84,8 +104,14 @@ KEY_HEADER = re.compile(r"(?:Proc-Type|DEK-Info|Version|Comment|MessageID|Hash|C
 KEY_MATERIAL = re.compile(r"[A-Za-z0-9+/]{20,}|^[A-Za-z0-9+/]{8,}={0,2}$")
 KEY_LINE = re.compile(r"[A-Za-z0-9+/]{32,}={0,2}")  # a whole line of key body
 QUOTE_PREFIX = ">| \t"
-# Not secrets: documentation examples and placeholders (Gitleaks ignores these too).
-ALLOW = re.compile(r"(?i)example|changeme|placeholder|your[_-]|xxxx|\*\*\*|^<.*>$|^\$\{|^\{\{|redacted|removed")
+# Not secrets: documentation examples and placeholders (Gitleaks ignores these too). The whole
+# value has to read as one: a real password can happen to contain the word "example".
+PLACEHOLDER_WORDS = frozenset("example examples changeme placeholder your redacted removed".split())
+FILLER_WORDS = frozenset(  # words that may stand next to one of those: your-api-key-here
+    "change me my our the a an is goes here this with replace insert enter value actual own strong password passwd "
+    "pass pwd secret token key api access app db user username bearer sk pk live test xoxb ghp".split())
+PLACEHOLDER_SHAPE = re.compile(r"<.*>|\$\{.*\}|\{\{.*\}\}|\*{3,}|(?i:.*x{8,}.*)|"
+                               r"AKIA[A-Z0-9]*EXAMPLE|wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")  # both from AWS docs
 
 
 @dataclass(frozen=True)
@@ -93,6 +119,15 @@ class SecretFinding:
     rule: str
     line: int  # 1-based
     preview: str  # the first four characters of a key with a known format, else empty
+
+
+def is_placeholder(value: str) -> bool:
+    """Whether a value is a stand-in such as changeme123, your-token-here, <password> or ${TOKEN}."""
+    if PLACEHOLDER_SHAPE.fullmatch(value):
+        return True
+    words = re.findall(r"[^\W\d_]+", value.lower())
+    marked = [w for w in words if w in PLACEHOLDER_WORDS or re.fullmatch("x{4,}", w)]
+    return bool(marked) and all(w in marked or w in FILLER_WORDS for w in words)
 
 
 def entropy(text: str) -> float:
@@ -111,13 +146,14 @@ def normalize(text: str) -> str:
     return ODD_SPACE.sub(" ", ZERO_WIDTH.sub("", text))
 
 
-def scan(text: str, tabular: bool = False) -> tuple[str, list[SecretFinding]]:
+def scan(text: str, tabular: bool = False, delimiter: str | None = None) -> tuple[str, list[SecretFinding]]:
     """Return the text with every secret masked, and where each one was. tabular=True reads
-    the text as a CSV or TSV export, so a column named like a password is masked whole."""
+    the text as a CSV or TSV export, so a column named like a password is masked whole.
+    delimiter is the one the file will be read with; without it, it is worked out from the header."""
     text = normalize(text)
     findings: list[SecretFinding] = []
     if tabular:
-        text = mask_delimited(text, findings)
+        text = mask_delimited(text, findings, delimiter)
     lines, key_findings = mask_private_keys(text.split("\n"))
     findings += key_findings
     mask_markdown_tables(lines, findings)
@@ -127,8 +163,14 @@ def scan(text: str, tabular: bool = False) -> tuple[str, list[SecretFinding]]:
             def mask(m: re.Match, rule=rule) -> str:
                 group, secret = secret_of(m)
                 groups = m.groupdict()
-                if "secret removed" in m.group(0) or ALLOW.search(secret):
+                if "secret removed" in m.group(0) or is_placeholder(secret):
                     return m.group(0)
+                if groups.get("element") is not None and not (
+                        ENDS_IN_SECRET_WORD.search(groups["element"]) and worth_masking(secret)):
+                    return m.group(0)
+                if group == "bare" and re.match(r"[^,;]{1,7}[,;]", secret) and not (
+                        re.search(r"\d", secret) and re.search(r"[A-Z]", secret) and re.search(r"[a-z]", secret)):
+                    return m.group(0)  # a short word and a comma: a list, not a password
                 if rule in ENTROPY_CHECKED and (len(secret) < 8 or entropy(secret) < GENERIC_MIN_ENTROPY):
                     return m.group(0)
                 if groups.get("flag") is not None and not CONTAINS_SECRET_WORD.search(groups["flag"]):
@@ -156,7 +198,7 @@ def is_secret_name(name: str) -> bool:
 
 def worth_masking(value: str) -> bool:
     value = value.strip(" \t\r*`")
-    return not (NOT_A_VALUE.match(value) or ALLOW.search(value) or "secret removed" in value)
+    return not (NOT_A_VALUE.match(value) or is_placeholder(value) or "secret removed" in value)
 
 
 def cells_to_mask(names: list[str], secret_columns: set[int], header: bool) -> dict[int, str]:
@@ -199,13 +241,13 @@ def mask_markdown_tables(lines: list[str], findings: list[SecretFinding]) -> Non
         lines[n] = prefix + "|" + "|".join(cells)
 
 
-def mask_delimited(text: str, findings: list[SecretFinding]) -> str:
+def mask_delimited(text: str, findings: list[SecretFinding], delimiter: str | None = None) -> str:
     """Mask the columns of a CSV/TSV export whose header names a secret, and the cell after a
     "password" cell in a name,value layout. Quoting and the number of lines are kept."""
     if not CONTAINS_SECRET_WORD.search(text):
         return text
     head = next((ln for ln in text.split("\n", 50) if ln.strip()), "")
-    delim = max(",;\t", key=head.count)
+    delim = delimiter or max(",;\t", key=head.count)
     records, fields, start, quoted, i, n = [], [], 0, False, 0, len(text)
     while i < n:  # one pass, no regular expression, so no input can make it slow
         c = text[i]
@@ -215,7 +257,7 @@ def mask_delimited(text: str, findings: list[SecretFinding]) -> str:
                     i += 1
                 else:
                     quoted = False
-        elif c == '"' and not text[start:i].strip():
+        elif c == '"' and i == start:  # only here does the csv module see an opening quote too
             quoted = True
         elif c == delim or c == "\n":
             fields.append((start, i))

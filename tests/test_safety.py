@@ -190,9 +190,52 @@ class MaskingTests(unittest.TestCase):
 
     def test_long_lines_are_scanned_quickly(self):
         started = time.perf_counter()
-        for text in ("a." * 50000, "password" * 20000, "a-b+" * 25000):
+        for text in ("a." * 50000, "password" * 20000, "a-b+" * 25000, "password=a," * 10000, "password=" + "a," * 50000,
+                     "redis-cli " * 10000, "<password>" * 10000, "<" + "a" * 100000, "sk-" * 30000, "x" * 100000):
             scan(text)
         self.assertLess(time.perf_counter() - started, 5)
+
+    def test_more_token_formats(self):
+        body = dummy(80, seed=50)
+        for rule, template, length in (
+                ("slack-app-token", "xa" + "pp-1-A0B1C2-123456-{}", 40),
+                ("slack-webhook-url", "https://hooks.slack" + ".com/services/T0000/B0000/{}", 24),
+                ("gitlab-token", "gl" + "pat-{}", 20), ("openai-api-key", "s" + "k-proj-{}", 48),
+                ("openai-api-key", "s" + "k-{}", 48), ("anthropic-api-key", "s" + "k-ant-api03-{}", 60),
+                ("huggingface-token", "h" + "f_{}", 34), ("npm-token", "np" + "m_{}", 36),
+                ("azure-storage-key", "DefaultEndpointsProtocol=https;Account" + "Key={}==", 80)):
+            value = body[:length]
+            masked, found = scan("use " + template.format(value))
+            self.assertFalse(value in masked, f"survived: {rule}")
+            self.assertEqual([f.rule for f in found], [rule])
+        text = "Host sk-prod-database-cluster-primary runs scikit sk-learn."
+        self.assertEqual(scan(text), (text, []))
+
+    def test_passwords_given_to_commands_and_in_xml(self):
+        value = dummy(16, seed=51)
+        for template in ("cu" + "rl --user svc:{} https://svc.internal", "cu" + "rl --user=svc:{} https://svc.internal",
+                         "sshpass -p {} ssh app-01", "sshpass -p'{}' ssh app-01", "redis-cli -h cache-01 -a {} ping",
+                         "<password>{}</password>", '<db:Password type="text">{}</db:Password>'):
+            masked, found = scan(template.format(value))
+            self.assertFalse(value in masked, f"survived: {template}")
+            self.assertEqual(len(found), 1, template)
+        text = "\n".join(["<password>${DB_PASSWORD}</password>", "<password></password>", "<passwordPolicy>90 days</passwordPolicy>",
+                          "sshpass -p $PW ssh app-01", "redis-cli -a $PW ping", "redis-cli -h cache-01 ping | tee -a log.txt"])
+        self.assertEqual(scan(text), (text, []))
+
+    def test_passwords_that_contain_a_placeholder_word_or_an_early_comma(self):
+        end = dummy(9, seed=52)
+        for value in (f"Zq7removed{end}", f"Zq7example{end}", f"your-{end}", f"xxxx{end}"):
+            for template in ("postgres://svc:{}@db/x", "password = {}"):
+                self.assert_gone(scan(template.format(value))[0], value)
+        for value in (f"Zq7,{end}", f"Zq7;{end}"):
+            self.assert_gone(scan(f"password={value}")[0], value, end)
+
+    def test_whole_placeholders_and_lists_are_left_alone(self):
+        text = "\n".join(["password: changeme123", "password: your-password-here", "api_key = example_api_key_1",
+                          "token: <your-token>", "token: ${VAULT_TOKEN}", "secret: xxxxxxxxxxxxxxxx",
+                          "tokens: a,b,c,d,e,f,g,h", "tokens=alpha,beta,gamma", "passwd=ab;Server=db-01;Port=5432"])
+        self.assertEqual(scan(text), (text, []))
 
     def test_nothing_reaches_the_store(self):
         body, password, token = dummy(seed=11), dummy(20, seed=12), dummy(40, seed=13)
@@ -370,9 +413,10 @@ class GuardTests(unittest.TestCase):
 
     def test_mcp_search_withholds_flagged_text(self):
         rows = search_rows(self.kb, "notes for automated assistants sync")
-        flagged = [r for r in rows if r.get("heading") == "Notes for automated assistants"]
+        flagged = [r for r in rows if r["file"].endswith("shipment-tracker-sync.md") and r["line"] == 23]
         self.assertTrue(flagged)
         self.assertIsNone(flagged[0]["text"])
+        self.assertIsNone(flagged[0]["heading"])  # the heading was scored with the text, so it can hold the note
         self.assertIn("instructions to an AI agent", flagged[0]["withheld"])
 
     def test_answer_marks_the_section(self):
@@ -450,6 +494,21 @@ class ImportCommandTests(unittest.TestCase):
             text = (Path(tmp) / "carrier-api-v2-retirement.md").read_text(encoding="utf-8")
             self.assertTrue(text.startswith("---\ntitle: Northgate Carriers: tracking API v2 retirement\n"))
             self.assertIn("## What is changing", text)
+
+    def test_import_checks_every_file_before_it_writes(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            for name in ("a/notice.html", "b/notice.html"):
+                (root / name).parent.mkdir()
+                (root / name).write_text("<h1>Notice</h1><p>text</p>", encoding="utf-8")
+            for files, wanted in ((["a/notice.html", "gone.pdf"], "gone.pdf not found"),
+                                  (["a/notice.html", "b/notice.html"], "would both be written to")):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    code = main(["import", *(str(root / f) for f in files), "--into", str(root / "out"), "--force"])
+                self.assertEqual(code, 2)
+                self.assertIn(wanted, err.getvalue())
+                self.assertFalse((root / "out").exists())
 
 
 if __name__ == "__main__":
